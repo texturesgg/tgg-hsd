@@ -1,0 +1,22 @@
+[package]
+name = "tgg-hsd"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Saavylab LLC <jayson@saavylab.com>"]
+repository = "https://github.com/texturesgg/tgg-hsd"
+readme = "README.md"
+keywords = ["gamecube", "wii", "hsd", "dat", "melee"]
+categories = ["encoding", "parser-implementations", "game-development"]
+description = "Pure-Rust, zero-unsafe HAL HSD (.dat) archive parser, mutable block graph, and relocator"
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/**"]
+
+[dependencies]
+thiserror = "2"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

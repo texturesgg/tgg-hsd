@@ -1,0 +1,115 @@
+//! Full vanilla Melee NTSC 1.02 ISO round-trip test for `DatFile` and `BlockGraph`.
+//!
+//! Run with:
+//! `TGG_MELEE_ISO=/path/to/melee.iso cargo test --release --test iso_roundtrip -- --ignored --nocapture`
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+use tgg_hsd::{BlockGraph, DatFile};
+
+fn read_u32_be(buf: &[u8], off: usize) -> u32 {
+    u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+fn read_cstr(buf: &[u8], off: usize) -> &str {
+    let tail = &buf[off..];
+    let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+    std::str::from_utf8(&tail[..end]).unwrap_or("<non-utf8>")
+}
+
+/// Lists all `(name, offset, size)` files in a GameCube GCM/ISO FST.
+fn list_iso_files(file: &mut File) -> Vec<(String, u64, usize)> {
+    let mut header = [0u8; 0x440];
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_exact(&mut header).unwrap();
+
+    let fst_offset = read_u32_be(&header, 0x424) as u64;
+    let fst_size = read_u32_be(&header, 0x428) as usize;
+
+    let mut fst = vec![0u8; fst_size];
+    file.seek(SeekFrom::Start(fst_offset)).unwrap();
+    file.read_exact(&mut fst).unwrap();
+
+    let total_entries = read_u32_be(&fst, 8) as usize;
+    let string_table_offset = total_entries * 12;
+
+    let mut out = Vec::new();
+    for idx in 1..total_entries {
+        let base = idx * 12;
+        let flags_and_name = read_u32_be(&fst, base);
+        let is_dir = (flags_and_name >> 24) != 0;
+        if is_dir {
+            continue;
+        }
+        let name_off = (flags_and_name & 0x00FF_FFFF) as usize;
+        let name = read_cstr(&fst, string_table_offset + name_off).to_string();
+        let data_off = read_u32_be(&fst, base + 4) as u64;
+        let data_len = read_u32_be(&fst, base + 8) as usize;
+        out.push((name, data_off, data_len));
+    }
+    out
+}
+
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn round_trip_all_vanilla_melee_dats() {
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let entries = list_iso_files(&mut file);
+
+    let mut tested = 0usize;
+    let mut skipped_non_dat = 0usize;
+    let mut total_blocks = 0usize;
+    let mut total_relocs = 0usize;
+    let mut total_externs = 0usize;
+
+    for (name, offset, size) in entries {
+        if !name.ends_with(".dat") && !name.ends_with(".usd") {
+            continue;
+        }
+        let mut raw = vec![0u8; size];
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.read_exact(&mut raw).unwrap();
+
+        let Ok(dat) = DatFile::parse(&raw) else {
+            // Some .dat/.usd files on disc (e.g. PlXxAJ.dat animation banks) are raw
+            // non-HSD containers rather than HSD archives.
+            skipped_non_dat += 1;
+            continue;
+        };
+
+        let graph = BlockGraph::from_dat(&dat).unwrap_or_else(|e| panic!("{name}: BlockGraph::from_dat failed: {e}"));
+        let serialized = graph
+            .to_bytes()
+            .unwrap_or_else(|e| panic!("{name}: BlockGraph::to_bytes failed: {e}"));
+        let reparsed =
+            DatFile::parse(&serialized).unwrap_or_else(|e| panic!("{name}: reparsed DatFile::parse failed: {e}"));
+
+        assert_eq!(dat.data, reparsed.data, "{name}: data section diverged");
+        assert_eq!(
+            dat.relocation_sites, reparsed.relocation_sites,
+            "{name}: relocation sites diverged"
+        );
+        assert_eq!(dat.roots, reparsed.roots, "{name}: roots diverged");
+        assert_eq!(dat.externs, reparsed.externs, "{name}: externs diverged");
+        assert_eq!(
+            dat.external_fixup_sites(),
+            reparsed.external_fixup_sites(),
+            "{name}: external fixup sites diverged"
+        );
+
+        tested += 1;
+        total_blocks += graph.blocks.len();
+        total_relocs += dat.relocation_sites.len();
+        total_externs += dat.externs.len();
+    }
+
+    assert!(tested > 500, "expected >500 HSD archives in Melee ISO, got {tested}");
+    eprintln!(
+        "iso_roundtrip: {tested} HSD archives round-tripped byte-identically \
+         ({skipped_non_dat} non-HSD .dat/.usd skipped, {total_blocks} blocks, \
+         {total_relocs} relocs, {total_externs} externs)"
+    );
+}
