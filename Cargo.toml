@@ -27,6 +27,9 @@ parallel = ["gx-texture/parallel"]
 gx-texture = { git = "https://github.com/texturesgg/gx-texture", rev = "8db9aff26e9585c0a083aad99198125855f68adc" }
 thiserror = "2"
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
