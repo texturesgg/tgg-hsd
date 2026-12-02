@@ -89,6 +89,163 @@ impl GxAttribute {
             buffer_ptr,
         }))
     }
+
+    /// Number of scalar components per entry (`GXSetVtxAttrFmt` semantics).
+    #[must_use]
+    pub const fn component_count(&self) -> usize {
+        match (self.attr_name, self.comp_count) {
+            (GxAttrName::Position, 0) => 2,
+            (GxAttrName::Position, 1) => 3,
+            (GxAttrName::Normal, 0..=2) => 3,
+            (name, 0) if name.is_tex_coord() => 1,
+            (name, 1) if name.is_tex_coord() => 2,
+            _ => 0,
+        }
+    }
+
+    /// Decodes one indexed vertex attribute entry from `dat` into `f32` components.
+    #[must_use]
+    pub fn decode_at(&self, dat: &DatFile, index: u16) -> Vec<f32> {
+        let Some(buffer_offset) = self.buffer_ptr else {
+            return Vec::new();
+        };
+        let Some(data_offset) = u32::from(index)
+            .checked_mul(u32::from(self.stride))
+            .and_then(|rel| buffer_offset.checked_add(rel))
+        else {
+            return Vec::new();
+        };
+
+        let comp_type = match self.comp_type {
+            GxComponent::Color(fmt) => return decode_color_at(dat, data_offset, fmt),
+            GxComponent::Number(ct) => ct,
+        };
+
+        let size = self.component_count();
+        let scale_divisor = if comp_type == GxCompType::Float {
+            1.0
+        } else {
+            let Some(v) = 1u32.checked_shl(u32::from(self.scale)) else {
+                return Vec::new();
+            };
+            v as f32
+        };
+
+        let bpc = comp_type.byte_len();
+        let Some(byte_len) = size.checked_mul(bpc) else {
+            return Vec::new();
+        };
+        if dat.data_slice(data_offset, byte_len).is_none() {
+            return Vec::new();
+        }
+
+        let mut out = Vec::with_capacity(size);
+        for i in 0..size {
+            let off = data_offset + (i * bpc) as u32;
+            let raw = match comp_type {
+                GxCompType::UInt8 => f32::from(dat.read_u8(off).unwrap_or(0)),
+                GxCompType::Int8 => f32::from(dat.read_u8(off).unwrap_or(0) as i8),
+                GxCompType::UInt16 => f32::from(dat.read_u16(off).unwrap_or(0)),
+                GxCompType::Int16 => f32::from(dat.read_u16(off).unwrap_or(0) as i16),
+                GxCompType::Float => dat.read_f32(off).unwrap_or(0.0),
+            };
+            out.push(raw / scale_divisor);
+        }
+        out
+    }
+
+    /// Decodes an indexed `GX_VA_NBT` (`NormalBinormalTangent`) entry as `[normal, binormal, tangent]`.
+    #[must_use]
+    pub fn decode_nbt_at(&self, dat: &DatFile, index: u16) -> Option<[[f32; 3]; 3]> {
+        if self.attr_name != GxAttrName::NormalBinormalTangent
+            || self.attr_type == GxAttrType::Direct
+            || self.comp_count != 1
+        {
+            return None;
+        }
+        let comp_type = self.comp_type.number()?;
+        let bpc = comp_type.byte_len();
+        let byte_len = 9usize.checked_mul(bpc)?;
+        if usize::from(self.stride) < byte_len {
+            return None;
+        }
+        let offset = self
+            .buffer_ptr?
+            .checked_add(u32::from(index).checked_mul(u32::from(self.stride))?)?;
+        dat.data_slice(offset, byte_len)?;
+        let divisor = if comp_type == GxCompType::Float {
+            1.0
+        } else {
+            1u32.checked_shl(u32::from(self.scale))? as f32
+        };
+
+        let mut vals = [0.0f32; 9];
+        for (i, slot) in vals.iter_mut().enumerate() {
+            let off = offset.checked_add(u32::try_from(i * bpc).ok()?)?;
+            let raw = match comp_type {
+                GxCompType::UInt8 => f32::from(dat.read_u8(off)?),
+                GxCompType::Int8 => f32::from(dat.read_u8(off)? as i8),
+                GxCompType::UInt16 => f32::from(dat.read_u16(off)?),
+                GxCompType::Int16 => f32::from(dat.read_u16(off)? as i16),
+                GxCompType::Float => dat.read_f32(off)?,
+            };
+            *slot = raw / divisor;
+        }
+        Some([
+            [vals[0], vals[1], vals[2]],
+            [vals[3], vals[4], vals[5]],
+            [vals[6], vals[7], vals[8]],
+        ])
+    }
+}
+
+fn decode_color_at(dat: &DatFile, offset: u32, format: GxCompTypeClr) -> Vec<f32> {
+    let mut c = vec![1.0f32; 4];
+    if dat.data_slice(offset, format.byte_len()).is_none() {
+        return c;
+    }
+    match format {
+        GxCompTypeClr::Rgb565 => {
+            let pixel = dat.read_u16(offset).unwrap_or(0);
+            let r = ((pixel >> 11) & 0x1F) as u8;
+            let g = ((pixel >> 5) & 0x3F) as u8;
+            let b = (pixel & 0x1F) as u8;
+            c[0] = f32::from((r << 3) | (r >> 2)) / 255.0;
+            c[1] = f32::from((g << 2) | (g >> 4)) / 255.0;
+            c[2] = f32::from((b << 3) | (b >> 2)) / 255.0;
+            c[3] = 1.0;
+        }
+        GxCompTypeClr::Rgb8 | GxCompTypeClr::Rgbx8 => {
+            c[0] = f32::from(dat.read_u8(offset).unwrap_or(0)) / 255.0;
+            c[1] = f32::from(dat.read_u8(offset + 1).unwrap_or(0)) / 255.0;
+            c[2] = f32::from(dat.read_u8(offset + 2).unwrap_or(0)) / 255.0;
+            c[3] = 1.0;
+        }
+        GxCompTypeClr::Rgba8 => {
+            c[0] = f32::from(dat.read_u8(offset).unwrap_or(0)) / 255.0;
+            c[1] = f32::from(dat.read_u8(offset + 1).unwrap_or(0)) / 255.0;
+            c[2] = f32::from(dat.read_u8(offset + 2).unwrap_or(0)) / 255.0;
+            c[3] = f32::from(dat.read_u8(offset + 3).unwrap_or(0)) / 255.0;
+        }
+        GxCompTypeClr::Rgba4 => {
+            let b0 = dat.read_u8(offset).unwrap_or(0);
+            let b1 = dat.read_u8(offset + 1).unwrap_or(0);
+            c[0] = f32::from((b0 >> 4) * 17) / 255.0;
+            c[1] = f32::from((b0 & 0xF) * 17) / 255.0;
+            c[2] = f32::from((b1 >> 4) * 17) / 255.0;
+            c[3] = f32::from((b1 & 0xF) * 17) / 255.0;
+        }
+        GxCompTypeClr::Rgba6 => {
+            let p = (u32::from(dat.read_u8(offset).unwrap_or(0)) << 16)
+                | (u32::from(dat.read_u8(offset + 1).unwrap_or(0)) << 8)
+                | u32::from(dat.read_u8(offset + 2).unwrap_or(0));
+            c[0] = ((p >> 18) & 0x3F) as f32 / 63.0;
+            c[1] = ((p >> 12) & 0x3F) as f32 / 63.0;
+            c[2] = ((p >> 6) & 0x3F) as f32 / 63.0;
+            c[3] = (p & 0x3F) as f32 / 63.0;
+        }
+    }
+    c
 }
 
 /// One joint/weight pair in an `HSD_EnvelopeDesc` chain.

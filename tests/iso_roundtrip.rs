@@ -199,6 +199,7 @@ fn parse_hsd_descriptors_and_decode_textures_across_melee_iso() {
     let entries = list_iso_files(&mut file);
 
     let mut jobj_count = 0usize;
+    let mut robj_count = 0usize;
     let mut dobj_count = 0usize;
     let mut pobj_count = 0usize;
     let mut decoded_textures = 0usize;
@@ -227,12 +228,39 @@ fn parse_hsd_descriptors_and_decode_textures_across_melee_iso() {
             .map(|r| r.data_offset)
             .collect();
 
+        if let Some(mh) = tgg_hsd::hsd::MapHead::find(&dat)
+            && let Ok(groups) = mh.model_groups()
+        {
+            for g in groups {
+                if let Ok(Some(j)) = g.root() {
+                    stack.push(j);
+                }
+            }
+        }
+        for r in &dat.roots {
+            if r.name.ends_with("_scene_data")
+                && let Ok(sc) = tgg_hsd::hsd::SceneDesc::parse(&dat, r.data_offset)
+                && let Ok(models) = sc.models(&dat)
+            {
+                for m in models {
+                    if let Some(j) = m.joint_ptr {
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+
         while let Some(j_off) = stack.pop() {
             if !seen_jobj.insert(j_off) {
                 continue;
             }
             let jobj = JObj::parse(&dat, j_off).unwrap_or_else(|e| panic!("{name} JObj@{j_off:#x}: {e}"));
             jobj_count += 1;
+            if let Some(r_off) = jobj.robj_ptr {
+                robj_count += tgg_hsd::hsd::RObj::parse_chain(&dat, r_off)
+                    .unwrap_or_else(|e| panic!("{name} RObj@{r_off:#x}: {e}"))
+                    .len();
+            }
             if let Some(c) = jobj.child_ptr {
                 stack.push(c);
             }
@@ -291,7 +319,7 @@ fn parse_hsd_descriptors_and_decode_textures_across_melee_iso() {
     assert!(jobj_count > 10_000, "expected >10k JObjs, got {jobj_count}");
     assert!(decoded_textures > 500, "expected >500 textures, got {decoded_textures}");
     eprintln!(
-        "iso_hsd: parsed {jobj_count} JObjs, {dobj_count} DObjs, {pobj_count} PObjs; \
+        "iso_hsd: parsed {jobj_count} JObjs, {robj_count} RObjs, {dobj_count} DObjs, {pobj_count} PObjs; \
          decoded {decoded_textures} GX textures"
     );
 }
@@ -605,5 +633,203 @@ fn replace_hud_and_effect_textures_stay_mep1_cosmetic() {
     eprintln!(
         "iso_hud_ef: replaced IfAll.usd ImageDesc@{hud_img:#x} and EfCoData.dat ImageDesc@{ef_img:#x} \
          -> 32x32 CMPR (Cosmetic=true) + rejected JObj transform edits"
+    );
+}
+
+#[cfg(feature = "safety")]
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn slice4_scene_descriptors_tex_bank_and_pobj_authoring_on_iso() {
+    use tgg_hsd::gx::TextureFormat;
+    use tgg_hsd::gx::display_list::decode_display_list;
+    use tgg_hsd::gx::encode::{EnvelopeSpec, MeshInput, MeshVertex, PObjBuildOptions, build_pobj};
+    use tgg_hsd::gx::vertex::decode_primitives;
+    use tgg_hsd::hsd::{
+        CObj, FogDesc, JObj, LObj, MapHead, Material, PObj, RObj, SceneDesc, TexGraphicBank, add_dobj, add_image,
+        add_material, add_mobj, add_tobj, replace_tex_bank,
+    };
+    use tgg_hsd::safety::{SafetyVerdict, check_archive, check_costume};
+
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let entries = list_iso_files(&mut file);
+
+    let read_entry = |f: &mut File, target: &str| -> Vec<u8> {
+        let (_, offset, size) = entries
+            .iter()
+            .find(|(n, _, _)| n == target)
+            .unwrap_or_else(|| panic!("{target} in ISO"));
+        let mut buf = vec![0u8; *size];
+        f.seek(SeekFrom::Start(*offset)).unwrap();
+        f.read_exact(&mut buf).unwrap();
+        buf
+    };
+
+    // 1. Parse SceneDesc + CObj + LObj in IfAll.usd.
+    let ifall = DatFile::parse(&read_entry(&mut file, "IfAll.usd")).unwrap();
+    let sc_root = ifall.roots.iter().find(|r| r.name == "ScInfDmg_scene_data").unwrap();
+    let scene = SceneDesc::parse(&ifall, sc_root.data_offset).unwrap();
+    let models = scene.models(&ifall).unwrap();
+    assert!(!models.is_empty());
+    if let Some(cam_tbl) = scene.cameras_ptr
+        && let Ok(Some(cam_ptr)) = ifall.resolve_pointer(cam_tbl)
+    {
+        let _cobj = CObj::parse(&ifall, cam_ptr).expect("CObj::parse");
+    }
+    if let Some(l_tbl) = scene.lights_ptr
+        && let Ok(Some(l_ptr)) = ifall.resolve_pointer(l_tbl)
+    {
+        let _lobj = LObj::parse(&ifall, l_ptr).expect("LObj::parse");
+    }
+
+    // 2. Parse GrNBa.dat FogDesc + TexGraphicBank (`map_texg`), edit a frame, verify MEP-1 Cosmetic.
+    let grnba_vanilla = read_entry(&mut file, "GrNBa.dat");
+    let grnba = DatFile::parse(&grnba_vanilla).unwrap();
+    let map_head = MapHead::find(&grnba).unwrap();
+    let mut fog_count = 0usize;
+    for g in map_head.model_groups().unwrap() {
+        if let Ok(Some(fog_off)) = g.fog() {
+            let _fog = FogDesc::parse(&grnba, fog_off).expect("FogDesc::parse");
+            fog_count += 1;
+        }
+    }
+
+    let texg_root = grnba.roots.iter().find(|r| r.name == "map_texg").expect("map_texg");
+    let mut grnba_graph = BlockGraph::from_dat(&grnba).unwrap();
+    let (texg_blk, texg_off) = grnba_graph.locate_original_offset(texg_root.data_offset).unwrap();
+    assert_eq!(texg_off, 0);
+    let mut bank = TexGraphicBank::parse(&grnba_graph.block(texg_blk).unwrap().bytes).expect("TexGraphicBank::parse");
+    let mut edited_texg = false;
+    for slot in &mut bank.groups {
+        if let Some(g) = slot
+            && !g.images.is_empty()
+        {
+            let orig_rgba = g.decode_rgba(0).expect("decode_rgba");
+            assert_eq!(orig_rgba.len(), usize::from(g.width) * usize::from(g.height) * 4);
+            let tinted: Vec<u8> = [255u8, 64, 180, 255].repeat(usize::from(g.width) * usize::from(g.height));
+            g.replace_frame_rgba(0, &tinted).expect("replace_frame_rgba");
+            edited_texg = true;
+            break;
+        }
+    }
+    assert!(edited_texg, "GrNBa map_texg had at least one image");
+    replace_tex_bank(&mut grnba_graph, texg_root.data_offset, &bank).unwrap();
+    let grnba_modded = grnba_graph.to_bytes().unwrap();
+    assert_eq!(check_archive(&grnba_vanilla, &grnba_modded), SafetyVerdict::Cosmetic);
+
+    // 3. Parse Fox RObjs + replace a DObj mesh with a freshly authored enveloped PObj -> MEP-1 Cosmetic!
+    let fox_vanilla = read_entry(&mut file, "PlFxNr.dat");
+    let fox = DatFile::parse(&fox_vanilla).unwrap();
+    let root_j_off = fox
+        .roots
+        .iter()
+        .find(|r| r.name.ends_with("_joint") && !r.name.ends_with("_matanim_joint"))
+        .unwrap()
+        .data_offset;
+    let mut robj_count = 0usize;
+    let mut mesh_joint_off = None;
+    let mut stack = vec![root_j_off];
+    while let Some(j_off) = stack.pop() {
+        let j = JObj::parse(&fox, j_off).unwrap();
+        if let Some(r_off) = j.robj_ptr {
+            robj_count += RObj::parse_chain(&fox, r_off).expect("RObj::parse_chain").len();
+        }
+        if mesh_joint_off.is_none() && j.dobj_ptr.is_some() {
+            mesh_joint_off = Some(j_off);
+        }
+        if let Some(c) = j.child_ptr {
+            stack.push(c);
+        }
+        if let Some(n) = j.next_ptr {
+            stack.push(n);
+        }
+    }
+    let target_j_off = mesh_joint_off.expect("Fox joint with DObj");
+
+    let mut fox_graph = BlockGraph::from_dat(&fox).unwrap();
+    let (j_blk, j_off) = fox_graph.locate_original_offset(target_j_off).unwrap();
+    assert_eq!(j_off, 0);
+    let mesh = MeshInput {
+        vertices: vec![
+            MeshVertex {
+                position: [0.0, 0.0, 0.0],
+                normal: Some([0.0, 0.0, 1.0]),
+                tex0: Some([0.0, 0.0]),
+                color0: None,
+                envelope_index: 0,
+            },
+            MeshVertex {
+                position: [2.0, 0.0, 0.0],
+                normal: Some([0.0, 0.0, 1.0]),
+                tex0: Some([1.0, 0.0]),
+                color0: None,
+                envelope_index: 0,
+            },
+            MeshVertex {
+                position: [0.0, 2.0, 0.0],
+                normal: Some([0.0, 0.0, 1.0]),
+                tex0: Some([0.0, 1.0]),
+                color0: None,
+                envelope_index: 0,
+            },
+        ],
+        triangles: vec![[0, 1, 2]],
+        envelopes: vec![EnvelopeSpec {
+            weights: vec![(j_blk, 1.0)],
+        }],
+        bind_joint: None,
+    };
+    let new_pobj = build_pobj(&mut fox_graph, &mesh, &PObjBuildOptions::default()).unwrap();
+    let rgba: Vec<u8> = [40u8, 220, 120, 255].repeat(16 * 16);
+    let (img_blk, tlut_blk) = add_image(&mut fox_graph, &rgba, 16, 16, TextureFormat::Cmpr, None).unwrap();
+    let tobj_blk = add_tobj(
+        &mut fox_graph,
+        None,
+        0,
+        4,
+        1,
+        1,
+        0x0004_0000,
+        1.0,
+        Some(img_blk),
+        tlut_blk,
+    );
+    let mat_blk = add_material(
+        &mut fox_graph,
+        &Material {
+            ambient: [128, 128, 128, 255],
+            diffuse: [255, 255, 255, 255],
+            specular: [255, 255, 255, 255],
+            alpha: 1.0,
+            shininess: 50.0,
+        },
+    );
+    let mobj_blk = add_mobj(&mut fox_graph, 0x15, Some(tobj_blk), Some(mat_blk), None);
+    let dobj_blk = add_dobj(&mut fox_graph, None, Some(mobj_blk), Some(new_pobj));
+    fox_graph.block_mut(j_blk).unwrap().set_reloc(0x10, dobj_blk, 0);
+
+    let fox_modded = fox_graph.to_bytes().unwrap();
+    assert_eq!(check_costume(&fox_vanilla, &fox_modded), SafetyVerdict::Cosmetic);
+
+    // Re-parse our authored PObj and decode vertices cleanly!
+    let fox_re = DatFile::parse(&fox_modded).unwrap();
+    let j_re = JObj::parse(&fox_re, target_j_off).unwrap();
+    let d_re = tgg_hsd::hsd::DObj::parse(&fox_re, j_re.dobj_ptr.unwrap()).unwrap();
+    let p_re = PObj::parse(&fox_re, d_re.pobj_ptr.unwrap()).unwrap();
+    let dl = decode_display_list(
+        &fox_re,
+        p_re.display_list_offset.unwrap(),
+        p_re.display_list_byte_len(),
+        &p_re.attributes,
+    )
+    .unwrap();
+    let prim = decode_primitives(&fox_re, &p_re.attributes, &dl);
+    assert_eq!(prim.triangles.len(), 1);
+    assert_eq!(prim.vertices[1].position, [2.0, 0.0, 0.0]);
+
+    eprintln!(
+        "iso_slice4: parsed IfAll SceneDesc ({} models), GrNBa ({fog_count} fogs + map_texg edited -> Cosmetic), \
+         PlFxNr ({robj_count} RObjs + authored new enveloped PObj/DObj/MObj/TObj -> Cosmetic)",
+        models.len()
     );
 }

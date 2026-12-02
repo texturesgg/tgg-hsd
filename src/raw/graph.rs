@@ -101,6 +101,91 @@ impl Block {
             });
         }
     }
+
+    /// Returns the ordinary relocation at `offset`, if present.
+    #[must_use]
+    pub fn reloc_at(&self, offset: u32) -> Option<Reloc> {
+        self.relocs.iter().copied().find(|r| r.offset == offset)
+    }
+
+    /// Removes the ordinary relocation at `offset` and zeroes the 4-byte slot if in bounds.
+    /// Returns `true` if a relocation was removed.
+    pub fn clear_reloc(&mut self, offset: u32) -> bool {
+        let before = self.relocs.len();
+        self.relocs.retain(|r| r.offset != offset);
+        if self.relocs.len() != before {
+            if let Some(slot) = self.bytes.get_mut(offset as usize..offset as usize + 4) {
+                slot.fill(0);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reads one `u8` at `offset`.
+    #[must_use]
+    pub fn read_u8(&self, offset: usize) -> Option<u8> {
+        self.bytes.get(offset).copied()
+    }
+
+    /// Reads a big-endian `u16` at `offset`.
+    #[must_use]
+    pub fn read_u16(&self, offset: usize) -> Option<u16> {
+        let b = self.bytes.get(offset..offset.checked_add(2)?)?;
+        Some(u16::from_be_bytes([b[0], b[1]]))
+    }
+
+    /// Reads a big-endian `u32` at `offset`.
+    #[must_use]
+    pub fn read_u32(&self, offset: usize) -> Option<u32> {
+        read_u32_at(&self.bytes, offset)
+    }
+
+    /// Reads a big-endian `f32` at `offset`.
+    #[must_use]
+    pub fn read_f32(&self, offset: usize) -> Option<f32> {
+        let b = self.bytes.get(offset..offset.checked_add(4)?)?;
+        Some(f32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// Writes one `u8` at `offset`, returning `false` if out of bounds.
+    pub fn write_u8(&mut self, offset: usize, value: u8) -> bool {
+        let Some(slot) = self.bytes.get_mut(offset) else {
+            return false;
+        };
+        *slot = value;
+        true
+    }
+
+    /// Writes a big-endian `u16` at `offset`, returning `false` if out of bounds.
+    pub fn write_u16(&mut self, offset: usize, value: u16) -> bool {
+        let Some(end) = offset.checked_add(2) else {
+            return false;
+        };
+        let Some(slot) = self.bytes.get_mut(offset..end) else {
+            return false;
+        };
+        slot.copy_from_slice(&value.to_be_bytes());
+        true
+    }
+
+    /// Writes a big-endian `u32` at `offset`, returning `false` if out of bounds.
+    pub fn write_u32(&mut self, offset: usize, value: u32) -> bool {
+        let Some(end) = offset.checked_add(4) else {
+            return false;
+        };
+        let Some(slot) = self.bytes.get_mut(offset..end) else {
+            return false;
+        };
+        slot.copy_from_slice(&value.to_be_bytes());
+        true
+    }
+
+    /// Writes a big-endian `f32` at `offset`, returning `false` if out of bounds.
+    pub fn write_f32(&mut self, offset: usize, value: f32) -> bool {
+        self.write_u32(offset, value.to_bits())
+    }
 }
 
 /// Error serializing a [`BlockGraph`] back into a `.dat` byte stream.
@@ -354,6 +439,235 @@ impl BlockGraph {
             }
         }
         None
+    }
+
+    /// Looks up a public root by symbol name.
+    #[must_use]
+    pub fn root(&self, name: &str) -> Option<&RootEntry> {
+        self.roots.iter().find(|r| r.name == name)
+    }
+
+    /// Inserts or replaces a public root symbol pointing to `(block, offset)`.
+    pub fn set_root(&mut self, name: impl Into<String>, block: BlockId, offset: u32) {
+        let name = name.into();
+        if let Some(existing) = self.roots.iter_mut().find(|r| r.name == name) {
+            existing.block = block;
+            existing.offset = offset;
+        } else {
+            self.roots.push(RootEntry { name, block, offset });
+        }
+    }
+
+    /// Removes all public roots named `name`, returning `true` if any were removed.
+    pub fn remove_root(&mut self, name: &str) -> bool {
+        let before = self.roots.len();
+        self.roots.retain(|r| r.name != name);
+        self.roots.len() != before
+    }
+
+    /// Returns every `(owner_block, field_offset)` holding an ordinary relocation into `target`.
+    #[must_use]
+    pub fn blocks_referencing(&self, target: BlockId) -> Vec<(BlockId, u32)> {
+        let mut refs = Vec::new();
+        for (idx, block) in self.blocks.iter().enumerate() {
+            for reloc in &block.relocs {
+                if reloc.target == target {
+                    refs.push((BlockId(idx), reloc.offset));
+                }
+            }
+        }
+        refs
+    }
+
+    /// Explicitly removes blocks unreachable from any public root or external fixup site,
+    /// returning the number of blocks removed.
+    ///
+    /// Contiguous `pin_to_prev` chains are treated as atomic groups: if any block in a
+    /// pinned chain is reachable, the entire chain is retained.
+    ///
+    /// Note: fighter subaction scripts and un-relocated offset tables can reference blocks
+    /// without ordinary relocations; only call this on archives where all live references
+    /// are represented by roots, externs, and ordinary relocations.
+    pub fn gc_unreachable(&mut self) -> usize {
+        let n = self.blocks.len();
+        if n == 0 {
+            return 0;
+        }
+
+        let mut alive = vec![false; n];
+        let mut stack = Vec::new();
+
+        let mark = |idx: usize, alive: &mut [bool], stack: &mut Vec<usize>, blocks: &[Block]| {
+            if idx >= blocks.len() || alive[idx] {
+                return;
+            }
+            // Walk back to the start of any pin_to_prev chain, then mark the whole chain.
+            let mut start = idx;
+            while start > 0 && blocks[start].pin_to_prev {
+                start -= 1;
+            }
+            let mut cur = start;
+            loop {
+                if !alive[cur] {
+                    alive[cur] = true;
+                    stack.push(cur);
+                }
+                if cur + 1 < blocks.len() && blocks[cur + 1].pin_to_prev {
+                    cur += 1;
+                } else {
+                    break;
+                }
+            }
+        };
+
+        for root in &self.roots {
+            mark(root.block.0, &mut alive, &mut stack, &self.blocks);
+        }
+        for ext in &self.externs {
+            for site in &ext.sites {
+                mark(site.block.0, &mut alive, &mut stack, &self.blocks);
+            }
+        }
+
+        while let Some(idx) = stack.pop() {
+            for reloc in &self.blocks[idx].relocs {
+                mark(reloc.target.0, &mut alive, &mut stack, &self.blocks);
+            }
+        }
+
+        let mut remap: Vec<Option<BlockId>> = vec![None; n];
+        let mut new_blocks = Vec::with_capacity(n);
+        for (old_idx, block) in self.blocks.drain(..).enumerate() {
+            if alive[old_idx] {
+                remap[old_idx] = Some(BlockId(new_blocks.len()));
+                new_blocks.push(block);
+            }
+        }
+
+        let removed = n - new_blocks.len();
+        for block in &mut new_blocks {
+            for reloc in &mut block.relocs {
+                if let Some(mapped) = remap.get(reloc.target.0).and_then(|m| *m) {
+                    reloc.target = mapped;
+                }
+            }
+        }
+        for root in &mut self.roots {
+            if let Some(mapped) = remap.get(root.block.0).and_then(|m| *m) {
+                root.block = mapped;
+            }
+        }
+        for ext in &mut self.externs {
+            for site in &mut ext.sites {
+                if let Some(mapped) = remap.get(site.block.0).and_then(|m| *m) {
+                    site.block = mapped;
+                }
+            }
+        }
+
+        self.blocks = new_blocks;
+        removed
+    }
+
+    /// Explicitly deduplicates identical pure-data leaf blocks using exact byte equality
+    /// (never lossy hashing), rewriting all relocations to the canonical block and
+    /// removing duplicate blocks. Returns the number of blocks removed.
+    ///
+    /// Never merges blocks that:
+    /// - contain any ordinary relocations,
+    /// - are referenced by a public root or external fixup site,
+    /// - participate in a `pin_to_prev` chain, or
+    /// - are empty.
+    pub fn deduplicate_buffers(&mut self) -> usize {
+        let n = self.blocks.len();
+        if n == 0 {
+            return 0;
+        }
+
+        let mut protected = vec![false; n];
+        for root in &self.roots {
+            if root.block.0 < n {
+                protected[root.block.0] = true;
+            }
+        }
+        for ext in &self.externs {
+            for site in &ext.sites {
+                if site.block.0 < n {
+                    protected[site.block.0] = true;
+                }
+            }
+        }
+        for (idx, block) in self.blocks.iter().enumerate() {
+            if block.pin_to_prev {
+                protected[idx] = true;
+                if idx > 0 {
+                    protected[idx - 1] = true;
+                }
+            }
+        }
+
+        let mut canonical_by_bytes: HashMap<Vec<u8>, usize> = HashMap::new();
+        let mut redirect: Vec<usize> = (0..n).collect();
+        let mut any_merged = false;
+
+        for idx in 0..n {
+            if protected[idx] || !self.blocks[idx].relocs.is_empty() || self.blocks[idx].bytes.is_empty() {
+                continue;
+            }
+            if let Some(&canon) = canonical_by_bytes.get(&self.blocks[idx].bytes) {
+                // Keep the stricter alignment on the canonical block.
+                self.blocks[canon].align = self.blocks[canon].align.max(self.blocks[idx].align);
+                redirect[idx] = canon;
+                any_merged = true;
+            } else {
+                canonical_by_bytes.insert(self.blocks[idx].bytes.clone(), idx);
+            }
+        }
+
+        if !any_merged {
+            return 0;
+        }
+
+        for block in &mut self.blocks {
+            for reloc in &mut block.relocs {
+                if reloc.target.0 < n {
+                    reloc.target = BlockId(redirect[reloc.target.0]);
+                }
+            }
+        }
+
+        let mut remap: Vec<Option<BlockId>> = vec![None; n];
+        let mut new_blocks = Vec::with_capacity(n);
+        for (old_idx, block) in self.blocks.drain(..).enumerate() {
+            if redirect[old_idx] == old_idx {
+                remap[old_idx] = Some(BlockId(new_blocks.len()));
+                new_blocks.push(block);
+            }
+        }
+
+        let removed = n - new_blocks.len();
+        for block in &mut new_blocks {
+            for reloc in &mut block.relocs {
+                if let Some(mapped) = remap.get(reloc.target.0).and_then(|m| *m) {
+                    reloc.target = mapped;
+                }
+            }
+        }
+        for root in &mut self.roots {
+            if let Some(mapped) = remap.get(root.block.0).and_then(|m| *m) {
+                root.block = mapped;
+            }
+        }
+        for ext in &mut self.externs {
+            for site in &mut ext.sites {
+                if let Some(mapped) = remap.get(site.block.0).and_then(|m| *m) {
+                    site.block = mapped;
+                }
+            }
+        }
+
+        self.blocks = new_blocks;
+        removed
     }
 
     /// Serializes the graph into a complete HSD `.dat` byte vector.
@@ -660,5 +974,50 @@ mod tests {
         let parsed = DatFile::parse(&bytes).expect("parse");
         assert_eq!(parsed.roots[0].data_offset, 3);
         assert_eq!(parsed.data, vec![1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn gc_unreachable_compacts_orphans_and_preserves_pinned_chains() {
+        let mut graph = BlockGraph::new();
+        let root = graph.add_block(vec![0u8; 8]);
+        let _orphan = graph.add_block(vec![0xDE; 16]);
+        let head = graph.add_block(vec![1, 2, 3, 4]);
+        let pinned = graph.add_block(vec![5, 6, 7, 8]);
+        graph.block_mut(pinned).unwrap().pin_to_prev = true;
+        graph.block_mut(root).unwrap().set_reloc(0, head, 0);
+        graph.set_root("root", root, 0);
+
+        let removed = graph.gc_unreachable();
+        assert_eq!(removed, 1);
+        assert_eq!(graph.blocks.len(), 3);
+        let bytes = graph.to_bytes().unwrap();
+        let dat = DatFile::parse(&bytes).unwrap();
+        assert_eq!(dat.data.len(), 16);
+    }
+
+    #[test]
+    fn deduplicate_buffers_merges_identical_leaf_blocks_only() {
+        let mut graph = BlockGraph::new();
+        let root = graph.add_block(vec![0u8; 8]);
+        let buf_a = graph.add_aligned_block(vec![0x55; 32], 32);
+        let buf_b = graph.add_aligned_block(vec![0x55; 32], 32);
+        let buf_c = graph.add_aligned_block(vec![0x66; 32], 32);
+        graph.block_mut(root).unwrap().set_reloc(0, buf_a, 0);
+        graph.block_mut(root).unwrap().set_reloc(4, buf_b, 0);
+        graph.set_root("root", root, 0);
+
+        assert_eq!(graph.blocks_referencing(buf_b), vec![(root, 4)]);
+        let merged = graph.deduplicate_buffers();
+        assert_eq!(merged, 1);
+        assert_eq!(graph.blocks.len(), 3); // root, buf_a, buf_c
+
+        let bytes = graph.to_bytes().unwrap();
+        let dat = DatFile::parse(&bytes).unwrap();
+        // Both relocs in root now point to the exact same 32-byte-aligned offset.
+        let p0 = dat.resolve_pointer(0).unwrap().unwrap();
+        let p1 = dat.resolve_pointer(4).unwrap().unwrap();
+        assert_eq!(p0, p1);
+        assert_eq!(p0 % 32, 0);
+        assert_eq!(buf_c.0, 3);
     }
 }

@@ -1,19 +1,37 @@
-//! Typed HAL HSD descriptor parsers (`JObj`, `DObj`, `MObj`, `TObj`, `PObj`).
+//! Typed HAL HSD descriptor parsers and builders (`JObj`, `DObj`, `MObj`, `TObj`, `PObj`,
+//! `RObj`, `WObj`, `CObj`, `LObj`, `FogDesc`, `SceneDesc`, `MapHead`, `TexGraphicBank`).
 
+pub mod cobj;
 pub mod dobj;
 pub mod edit;
+pub mod fog;
 pub mod jobj;
+pub mod lobj;
 pub mod map_head;
 pub mod mobj;
 pub mod pobj;
 pub mod reader;
+pub mod robj;
+pub mod scene;
+pub mod tex_graphic;
 pub mod tobj;
+pub mod wobj;
 
+pub use cobj::{CObj, CameraProjection};
 pub use dobj::DObj;
-pub use edit::{EditError, replace_image, set_jobj_transform, set_material_colors};
+pub use edit::{
+    EditError, add_dobj, add_image, add_jobj, add_material, add_mobj, add_pe_desc, add_tobj, replace_image,
+    replace_palette, replace_tex_bank, set_jobj_transform, set_material_colors,
+};
+pub use fog::FogDesc;
 pub use jobj::JObj;
+pub use lobj::{LObj, LightData};
 pub use map_head::{MapGeneralPoints, MapHead, MapHeadError, MapModelGroup};
 pub use mobj::{MObj, Material, PEDesc};
 pub use pobj::{EnvelopeEntry, EnvelopeParseError, EnvelopeWeight, GxAttribute, PObj};
 pub use reader::{DescriptorParseError, DescriptorReader};
+pub use robj::{RObj, RObjKind};
+pub use scene::{DynamicModelDesc, SceneDesc};
+pub use tex_graphic::{TexGraphic, TexGraphicBank, TexGraphicError};
 pub use tobj::{ImageDesc, TObj, TObjTevDesc, TlutDesc};
+pub use wobj::WObj;

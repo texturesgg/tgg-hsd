@@ -1,7 +1,9 @@
 //! GameCube/Wii GX enums and texture decoding helpers over [`gx_texture`].
 
 pub mod display_list;
+pub mod encode;
 pub mod texture;
+pub mod vertex;
 
 pub use gx_texture::{
     BuiltPalette, DecodeError, DecodeOptions, EncodeError, IntensityAlpha, PaletteError, PaletteFormat, TexelRect,
