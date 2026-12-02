@@ -54,11 +54,11 @@ const ARTICLE_SIZE: u32 = 0x18;
 const ITEM_STATE_DESC_SIZE: u32 = 0x10;
 const ITEM_MODEL_DESC_SIZE: u32 = 0x10;
 const JOINT_SIZE: u32 = 0x40;
-const JOINT_FLAGS: u32 = 4;
+pub(crate) const JOINT_FLAGS: u32 = 4;
 const JOINT_CHILD: u32 = 8;
 const JOINT_NEXT: u32 = 0xC;
-const JOINT_DOBJ: u32 = 0x10;
-const JOINT_ENVELOPE_MTX: u32 = 0x38;
+pub(crate) const JOINT_DOBJ: u32 = 0x10;
+pub(crate) const JOINT_ENVELOPE_MTX: u32 = 0x38;
 
 /// Compares `modded` against `vanilla` as a general HSD archive.
 #[must_use]
@@ -69,7 +69,7 @@ pub fn check(vanilla: &[u8], modded: &[u8]) -> SafetyVerdict {
     }
 }
 
-fn is_draw_root(name: &str) -> bool {
+pub(crate) fn is_draw_root(name: &str) -> bool {
     EXACT_DRAW_ROOTS.contains(&name) || DRAW_ROOTS.iter().any(|suffix| name.ends_with(suffix))
 }
 
@@ -111,25 +111,25 @@ fn compare(vanilla: &[u8], modded: &[u8]) -> Result<(), (String, Option<String>)
     Ok(())
 }
 
-fn sorted_roots(dat: &DatFile) -> Vec<(String, u32)> {
+pub(crate) fn sorted_roots(dat: &DatFile) -> Vec<(String, u32)> {
     let mut roots: Vec<(String, u32)> = dat.roots.iter().map(|r| (r.name.clone(), r.data_offset)).collect();
     roots.sort();
     roots
 }
 
-struct Side<'a> {
-    data: &'a [u8],
-    relocs: HashSet<u32>,
-    externs: BTreeMap<u32, String>,
-    bounds: BTreeSet<u32>,
-    joints: HashSet<u32>,
-    draw_objects: HashSet<u32>,
-    tex_banks: HashSet<u32>,
-    known_sizes: HashMap<u32, u32>,
+pub(crate) struct Side<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) relocs: HashSet<u32>,
+    pub(crate) externs: BTreeMap<u32, String>,
+    pub(crate) bounds: BTreeSet<u32>,
+    pub(crate) joints: HashSet<u32>,
+    pub(crate) draw_objects: HashSet<u32>,
+    pub(crate) tex_banks: HashSet<u32>,
+    pub(crate) known_sizes: HashMap<u32, u32>,
 }
 
 impl<'a> Side<'a> {
-    fn new(dat: &'a DatFile) -> Result<Self, String> {
+    pub(crate) fn new(dat: &'a DatFile) -> Result<Self, String> {
         let data = &dat.data;
         let relocs: HashSet<u32> = dat.relocation_sites.iter().copied().collect();
 
@@ -434,7 +434,7 @@ impl<'a> Side<'a> {
         })
     }
 
-    fn bytes(&self, at: u32, len: u32) -> Result<&'a [u8], String> {
+    pub(crate) fn bytes(&self, at: u32, len: u32) -> Result<&'a [u8], String> {
         let end = at.checked_add(len).filter(|&e| e as usize <= self.data.len());
         match end {
             Some(end) => Ok(&self.data[at as usize..end as usize]),
@@ -442,11 +442,11 @@ impl<'a> Side<'a> {
         }
     }
 
-    fn word(&self, at: u32) -> Result<u32, String> {
+    pub(crate) fn word(&self, at: u32) -> Result<u32, String> {
         read_u32_at(self.data, at as usize).ok_or_else(|| "layout (out of bounds)".into())
     }
 
-    fn object_len(&self, at: u32) -> u32 {
+    pub(crate) fn object_len(&self, at: u32) -> u32 {
         if self.joints.contains(&at) {
             return JOINT_SIZE;
         }
@@ -592,7 +592,7 @@ impl Compare<'_> {
 }
 
 /// Computes the number of image + palette table entries in a particle texture group header.
-fn tex_group_entries(group: &[u8]) -> u32 {
+pub(crate) fn tex_group_entries(group: &[u8]) -> u32 {
     let w = |at: usize| u32::from_be_bytes([group[at], group[at + 1], group[at + 2], group[at + 3]]);
     let h = |at: usize| u16::from_be_bytes([group[at], group[at + 1]]);
     let (num, fmt, palnum, palflag) = (w(0), w(4), h(0x14), h(0x16));

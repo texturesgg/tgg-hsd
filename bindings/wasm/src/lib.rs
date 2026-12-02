@@ -17,7 +17,8 @@ use tgg_hsd::hsd::{
     TObj as RustTObj, TexGraphicBank as RustTexGraphicBank, TlutDesc,
 };
 use tgg_hsd::safety::{
-    SafetyVerdict as RustSafetyVerdict, check_archive as rust_check_archive, check_costume as rust_check_costume,
+    FingerprintBundle as RustFingerprintBundle, SafetyVerdict as RustSafetyVerdict, check_archive as rust_check_archive,
+    check_costume as rust_check_costume,
 };
 use tgg_hsd::{BlockGraph as RustBlockGraph, DatFile as RustDatFile};
 
@@ -172,6 +173,45 @@ pub fn check_costume(vanilla: &[u8], modded: &[u8]) -> SafetyVerdict {
 #[wasm_bindgen(js_name = checkArchive)]
 pub fn check_archive(vanilla: &[u8], modded: &[u8]) -> SafetyVerdict {
     rust_check_archive(vanilla, modded).into()
+}
+
+/// Clean-room MEP-1 fingerprint bundle for verifying modded `.dat` archives without vanilla bytes.
+#[wasm_bindgen]
+pub struct FingerprintBundle {
+    inner: RustFingerprintBundle,
+}
+
+#[wasm_bindgen]
+impl FingerprintBundle {
+    /// Loads a serialized `MEP1` binary fingerprint bundle.
+    #[wasm_bindgen(js_name = fromBytes)]
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, JsValue> {
+        RustFingerprintBundle::from_bytes(bytes)
+            .map(|inner| Self { inner })
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Number of vanilla filenames registered in this bundle.
+    #[wasm_bindgen(getter, js_name = entryCount)]
+    pub fn entry_count(&self) -> usize {
+        self.inner.entries.len()
+    }
+
+    /// Verifies `modded` bytes against the vanilla fingerprint registered for `file_name`.
+    #[wasm_bindgen(js_name = verifyFile)]
+    pub fn verify_file(&self, file_name: &str, modded: &[u8]) -> SafetyVerdict {
+        self.inner.verify_file(file_name, modded).into()
+    }
+
+    /// Attempts to identify and verify a renamed `.dat` by matching its sorted public root symbols.
+    /// Returns `SafetyVerdict` with `kind = NotApplicable` if unmatched or ambiguous.
+    #[wasm_bindgen(js_name = verifyByRoots)]
+    pub fn verify_by_roots(&self, modded: &[u8]) -> SafetyVerdict {
+        self.inner
+            .verify_by_roots(modded)
+            .map_or(RustSafetyVerdict::NotApplicable, |(_, v)| v)
+            .into()
+    }
 }
 
 /// Parsed `HSD_JObjDesc` summary.

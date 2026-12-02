@@ -13,7 +13,13 @@
 //!   bank pixel/palette payloads to differ.
 
 pub mod costume;
+pub mod fingerprint;
 pub mod looks;
+
+pub use fingerprint::{
+    ArchiveFingerprint, CostumeFingerprint, FingerprintBundle, FingerprintError, GameplayFingerprint, JointDigest,
+    RootDigest, canonical_stem, fingerprint_archive, fingerprint_costume,
+};
 
 /// Result of an MEP-1 cosmetic-safety check comparing a modded archive against vanilla.
 #[derive(Clone, Debug, PartialEq, Eq)]

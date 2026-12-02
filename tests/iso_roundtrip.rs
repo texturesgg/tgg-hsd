@@ -1049,3 +1049,208 @@ fn slice5_animations_and_fighter_aj_banks_across_melee_iso() {
          ({fobj_tracks} FObjs, {fobj_keys} keys)"
     );
 }
+
+#[cfg(feature = "safety")]
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn fingerprints_match_two_file_safety_across_melee_iso() {
+    use tgg_hsd::gx::TextureFormat;
+    use tgg_hsd::hsd::{DObj, ImagePalette, JObj, MObj, MapHead, TObj, replace_image, set_jobj_transform};
+    use tgg_hsd::safety::{
+        FingerprintBundle, GameplayFingerprint, SafetyVerdict, check_archive, check_costume, fingerprint_archive,
+        fingerprint_costume,
+    };
+
+    let iso_path = std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO");
+    let mut file = File::open(&iso_path).unwrap();
+    let entries = list_iso_files(&mut file);
+
+    let mut bundle = FingerprintBundle::new();
+    let mut costume_count = 0usize;
+    let mut archive_count = 0usize;
+    let mut fox_raw = None;
+    let mut battlefield_raw = None;
+
+    for (name, offset, size) in &entries {
+        if !(name.ends_with(".dat") || name.ends_with(".usd")) {
+            continue;
+        }
+        let mut raw = vec![0u8; *size];
+        file.seek(SeekFrom::Start(*offset)).unwrap();
+        file.read_exact(&mut raw).unwrap();
+        if DatFile::parse(&raw).is_err() {
+            continue;
+        }
+        if name == "PlFxNr.dat" {
+            fox_raw = Some(raw.clone());
+        } else if name == "GrNBa.dat" {
+            battlefield_raw = Some(raw.clone());
+        }
+
+        if let Ok(cfp) = fingerprint_costume(&raw) {
+            assert_eq!(check_costume(&raw, &raw), SafetyVerdict::Cosmetic);
+            assert_eq!(cfp.verify(&raw), SafetyVerdict::Cosmetic);
+            bundle.insert(name, GameplayFingerprint::Costume(cfp));
+            costume_count += 1;
+        } else if let Ok(afp) = fingerprint_archive(&raw) {
+            assert_eq!(check_archive(&raw, &raw), SafetyVerdict::Cosmetic);
+            assert_eq!(afp.verify(&raw), SafetyVerdict::Cosmetic);
+            bundle.insert(name, GameplayFingerprint::Archive(afp));
+            archive_count += 1;
+        }
+    }
+
+    let encoded = bundle.to_bytes();
+    let decoded = FingerprintBundle::from_bytes(&encoded).expect("round-trip bundle");
+    assert_eq!(decoded.entries.len(), bundle.entries.len());
+    assert_eq!(decoded.to_bytes(), encoded);
+
+    // 1. Fox costume: resized texture stays Cosmetic; joint transform edit fails as Gameplay.
+    let fox_bytes = fox_raw.expect("PlFxNr.dat");
+    let fox_dat = DatFile::parse(&fox_bytes).unwrap();
+    let mut fox_img = None;
+    let mut fox_joint = None;
+    let mut stack: Vec<u32> = fox_dat
+        .roots
+        .iter()
+        .filter(|r| r.name.ends_with("_joint") && !r.name.ends_with("_matanim_joint"))
+        .map(|r| r.data_offset)
+        .collect();
+    while let Some(j_off) = stack.pop() {
+        let j = JObj::parse(&fox_dat, j_off).unwrap();
+        if fox_joint.is_none() {
+            fox_joint = Some(j_off);
+        }
+        if fox_img.is_none()
+            && let Some(d_off) = j.dobj_ptr
+            && let Ok(d) = DObj::parse(&fox_dat, d_off)
+            && let Some(m_off) = d.mobj_ptr
+            && let Ok(m) = MObj::parse(&fox_dat, m_off)
+            && let Some(t_off) = m.tobj_ptr
+            && let Ok(t) = TObj::parse(&fox_dat, t_off)
+            && let Some(i_off) = t.image_ptr
+        {
+            fox_img = Some(i_off);
+        }
+        if let Some(c) = j.child_ptr {
+            stack.push(c);
+        }
+        if let Some(n) = j.next_ptr {
+            stack.push(n);
+        }
+    }
+
+    let mut fox_graph = BlockGraph::from_dat(&fox_dat).unwrap();
+    let rgba = vec![200u8; 64 * 64 * 4];
+    replace_image(
+        &mut fox_graph,
+        fox_img.unwrap(),
+        &rgba,
+        64,
+        64,
+        TextureFormat::Cmpr,
+        ImagePalette::None,
+    )
+    .unwrap();
+    let fox_cosmetic = fox_graph.to_bytes().unwrap();
+    assert_eq!(check_costume(&fox_bytes, &fox_cosmetic), SafetyVerdict::Cosmetic);
+    assert_eq!(
+        decoded.verify_file("PlFxNr.dat", &fox_cosmetic),
+        SafetyVerdict::Cosmetic
+    );
+
+    let mut fox_bad = BlockGraph::from_dat(&fox_dat).unwrap();
+    set_jobj_transform(
+        &mut fox_bad,
+        fox_joint.unwrap(),
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 0.0, 0.0],
+    )
+    .unwrap();
+    let fox_gameplay = fox_bad.to_bytes().unwrap();
+    assert_eq!(
+        check_costume(&fox_bytes, &fox_gameplay),
+        decoded.verify_file("PlFxNr.dat", &fox_gameplay)
+    );
+    assert!(matches!(
+        decoded.verify_file("PlFxNr.dat", &fox_gameplay),
+        SafetyVerdict::Gameplay { reason, path: Some(_) } if reason == "joint transforms"
+    ));
+
+    // 2. Battlefield stage: resized texture stays Cosmetic; joint transform edit fails as Gameplay.
+    let stage_bytes = battlefield_raw.expect("GrNBa.dat");
+    let stage_dat = DatFile::parse(&stage_bytes).unwrap();
+    let mh = MapHead::find(&stage_dat).unwrap();
+    let mut stage_img = None;
+    let mut stage_joint = None;
+    for g in mh.model_groups().unwrap() {
+        if let Ok(Some(root_j)) = g.root() {
+            let mut s = vec![root_j];
+            while let Some(j_off) = s.pop() {
+                let j = JObj::parse(&stage_dat, j_off).unwrap();
+                if stage_joint.is_none() {
+                    stage_joint = Some(j_off);
+                }
+                if stage_img.is_none()
+                    && let Some(d_off) = j.dobj_ptr
+                    && let Ok(d) = DObj::parse(&stage_dat, d_off)
+                    && let Some(m_off) = d.mobj_ptr
+                    && let Ok(m) = MObj::parse(&stage_dat, m_off)
+                    && let Some(t_off) = m.tobj_ptr
+                    && let Ok(t) = TObj::parse(&stage_dat, t_off)
+                    && let Some(i_off) = t.image_ptr
+                {
+                    stage_img = Some(i_off);
+                }
+                if let Some(c) = j.child_ptr {
+                    s.push(c);
+                }
+                if let Some(n) = j.next_ptr {
+                    s.push(n);
+                }
+            }
+        }
+    }
+
+    let mut stage_graph = BlockGraph::from_dat(&stage_dat).unwrap();
+    replace_image(
+        &mut stage_graph,
+        stage_img.unwrap(),
+        &rgba,
+        64,
+        64,
+        TextureFormat::Cmpr,
+        ImagePalette::None,
+    )
+    .unwrap();
+    let stage_cosmetic = stage_graph.to_bytes().unwrap();
+    assert_eq!(check_archive(&stage_bytes, &stage_cosmetic), SafetyVerdict::Cosmetic);
+    assert_eq!(
+        decoded.verify_file("GrNBa.dat", &stage_cosmetic),
+        SafetyVerdict::Cosmetic
+    );
+
+    let mut stage_bad = BlockGraph::from_dat(&stage_dat).unwrap();
+    set_jobj_transform(
+        &mut stage_bad,
+        stage_joint.unwrap(),
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [10.0, 0.0, 0.0],
+    )
+    .unwrap();
+    let stage_gameplay = stage_bad.to_bytes().unwrap();
+    assert!(!check_archive(&stage_bytes, &stage_gameplay).is_cosmetic());
+    assert!(matches!(
+        decoded.verify_file("GrNBa.dat", &stage_gameplay),
+        SafetyVerdict::Gameplay { path: Some(p), .. } if p == "map_head"
+    ));
+
+    eprintln!(
+        "iso_fingerprints: {costume_count} costumes + {archive_count} archives -> {} entries ({} unique fingerprints), {} bytes encoded",
+        bundle.entries.len(),
+        bundle.fingerprints.len(),
+        encoded.len()
+    );
+}

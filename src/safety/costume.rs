@@ -18,21 +18,21 @@ pub(crate) const RENDER_FLAGS: u32 = 0b111 | (1 << 7) | (1 << 8) | (1 << 16) | (
 
 /// `JOBJ_CLASSICAL_SCALE` (`1 << 3`): may differ on non-root joints whose rest
 /// scale is `(1.0, 1.0, 1.0)`.
-const JOBJ_CLASSICAL_SCALE: u32 = 1 << 3;
+pub(crate) const JOBJ_CLASSICAL_SCALE: u32 = 1 << 3;
 
 /// `(1.0, 1.0, 1.0)` in big-endian IEEE-754 `f32`.
-const ONE_SCALE: [u8; 12] = [0x3F, 0x80, 0, 0, 0x3F, 0x80, 0, 0, 0x3F, 0x80, 0, 0];
+pub(crate) const ONE_SCALE: [u8; 12] = [0x3F, 0x80, 0, 0, 0x3F, 0x80, 0, 0, 0x3F, 0x80, 0, 0];
 
 pub(crate) const JOBJ_PTCL: u32 = 1 << 5;
 pub(crate) const JOBJ_SPLINE: u32 = 1 << 14;
 
-const ROBJ_TYPE_MASK: u32 = 0x7000_0000;
-const REFTYPE_JOBJ: u32 = 0x1000_0000;
-const REFTYPE_LIMIT: u32 = 0x2000_0000;
-const REFTYPE_IKHINT: u32 = 0x4000_0000;
+pub(crate) const ROBJ_TYPE_MASK: u32 = 0x7000_0000;
+pub(crate) const REFTYPE_JOBJ: u32 = 0x1000_0000;
+pub(crate) const REFTYPE_LIMIT: u32 = 0x2000_0000;
+pub(crate) const REFTYPE_IKHINT: u32 = 0x4000_0000;
 
-const JOINT_SIZE: u32 = 0x40;
-const ROBJ_DESC_SIZE: u32 = 0xC;
+pub(crate) const JOINT_SIZE: u32 = 0x40;
+pub(crate) const ROBJ_DESC_SIZE: u32 = 0xC;
 
 const JOINT_ROOT: &str = "_joint";
 const MATANIM_ROOT: &str = "_matanim_joint";
@@ -83,7 +83,7 @@ pub fn check(vanilla: &[u8], modded: &[u8]) -> SafetyVerdict {
     }
 }
 
-fn costume_roots(dat: &DatFile) -> Option<(Vec<u32>, Vec<String>)> {
+pub(crate) fn costume_roots(dat: &DatFile) -> Option<(Vec<u32>, Vec<String>)> {
     if !dat.externs.is_empty() {
         return None;
     }
@@ -107,20 +107,20 @@ fn costume_roots(dat: &DatFile) -> Option<(Vec<u32>, Vec<String>)> {
     Some((joints.into_iter().map(|(_, off)| off).collect(), names))
 }
 
-struct Side<'a> {
-    data: &'a [u8],
-    relocs: HashSet<u32>,
+pub(crate) struct Side<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) relocs: HashSet<u32>,
 }
 
 impl<'a> Side<'a> {
-    fn new(dat: &'a DatFile) -> Self {
+    pub(crate) fn new(dat: &'a DatFile) -> Self {
         Self {
             data: &dat.data,
             relocs: dat.relocation_sites.iter().copied().collect(),
         }
     }
 
-    fn bytes(&self, at: u32, len: u32) -> Result<&'a [u8], String> {
+    pub(crate) fn bytes(&self, at: u32, len: u32) -> Result<&'a [u8], String> {
         let end = at.checked_add(len).filter(|&e| e as usize <= self.data.len());
         match end {
             Some(end) => Ok(&self.data[at as usize..end as usize]),
@@ -128,12 +128,12 @@ impl<'a> Side<'a> {
         }
     }
 
-    fn word(&self, at: u32) -> Result<u32, String> {
+    pub(crate) fn word(&self, at: u32) -> Result<u32, String> {
         let b = self.bytes(at, 4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn ptr(&self, at: u32) -> Result<u32, String> {
+    pub(crate) fn ptr(&self, at: u32) -> Result<u32, String> {
         let target = self.word(at)?;
         if target == 0 {
             return Ok(0);
@@ -144,7 +144,7 @@ impl<'a> Side<'a> {
         Ok(target)
     }
 
-    fn cstr(&self, at: u32) -> Result<&'a [u8], String> {
+    pub(crate) fn cstr(&self, at: u32) -> Result<&'a [u8], String> {
         let rest = self
             .data
             .get(at as usize..)
