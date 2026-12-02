@@ -27,6 +27,13 @@ Pure-Rust, zero-unsafe (`#![forbid(unsafe_code)]`) HAL HSD (`.dat`) archive engi
 | **Python 3.11+ (Blender)** | `bindings/python` | `tgg-hsd` (`abi3-py311` PyO3 wheel, `import tgg_hsd`) |
 | **JavaScript / TypeScript (WASM)** | `bindings/wasm` | `@texturesgg/hsd` (`./web`, `./bundler`, `./nodejs`) |
 
+Tagged releases (`v*`) build and attach prebuilt C99 archives (`x86_64-linux`, `aarch64-macos`, `x86_64-windows`), Python `abi3-py311` wheels, and the WASM package tarball to GitHub Releases alongside the crates.io publish.
+
+## Features (Rust)
+
+- `safety` (off by default): enables the deterministic `MEP-1` cosmetic-safety verifier (`check_costume`, `check_archive`).
+- `parallel` (off by default): enables `rayon` multi-threaded GX texture encoding via `gx-texture/parallel`.
+
 ## Verification
 
 ```bash

@@ -1,0 +1,295 @@
+name: Release
+
+# A tag `v<version>` (matching `package.version` across Rust, C, Python, and WASM)
+# verifies the workspace, builds C99 archives, Python abi3 wheels, and the WASM
+# package, publishes the Rust crate to crates.io, and attaches all artifacts to
+# the GitHub release.
+#
+# Prerequisite before tagging a crates.io release:
+#   - `gx-texture` must be published on crates.io and `Cargo.toml` must specify
+#     a crates.io version requirement for `gx-texture` (not a git-only dep).
+#
+# Authentication for crates.io (in the `release` GitHub environment):
+#   - Preferred: configure crates.io Trusted Publishing for this workflow
+#     (`texturesgg/tgg-hsd`, workflow `release.yml`, environment `release`).
+#   - Fallback: set a `CARGO_REGISTRY_TOKEN` secret in the `release` environment.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - Cargo.toml
+      - bindings/*/Cargo.toml
+      - bindings/c/include/tgg_hsd.h
+      - bindings/python/pyproject.toml
+      - bindings/wasm/package.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check tag matches package versions
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          rust_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "tgg-hsd") | .version')"
+          c_crate_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "tgg-hsd-c") | .version')"
+          c_major="$(awk '/^#define TGG_HSD_VERSION_MAJOR /{print $3}' bindings/c/include/tgg_hsd.h)"
+          c_minor="$(awk '/^#define TGG_HSD_VERSION_MINOR /{print $3}' bindings/c/include/tgg_hsd.h)"
+          c_patch="$(awk '/^#define TGG_HSD_VERSION_PATCH /{print $3}' bindings/c/include/tgg_hsd.h)"
+          c_version="${c_major}.${c_minor}.${c_patch}"
+          py_crate_version="$(awk -F'"' '/^version = /{print $2; exit}' bindings/python/Cargo.toml)"
+          py_version="$(awk -F'"' '/^version = /{print $2; exit}' bindings/python/pyproject.toml)"
+          wasm_crate_version="$(awk -F'"' '/^version = /{print $2; exit}' bindings/wasm/Cargo.toml)"
+          wasm_version="$(jq -r '.version' bindings/wasm/package.json)"
+          for pair in \
+            "Cargo.toml:$rust_version" \
+            "bindings/c/Cargo.toml:$c_crate_version" \
+            "tgg_hsd.h:$c_version" \
+            "bindings/python/Cargo.toml:$py_crate_version" \
+            "pyproject.toml:$py_version" \
+            "bindings/wasm/Cargo.toml:$wasm_crate_version" \
+            "package.json:$wasm_version"; do
+            name="${pair%%:*}"
+            ver="${pair#*:}"
+            if [ "$ver" != "$tag_version" ]; then
+              echo "tag $GITHUB_REF_NAME does not match $name version $ver" >&2
+              exit 1
+            fi
+          done
+
+      - name: Format, lint, test, docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --features safety --target wasm32-unknown-unknown -- -D warnings
+          cargo test --locked --workspace
+          cargo test --locked --workspace --all-features
+          cargo doc --locked --all-features --no-deps
+
+      - name: Package crate (crates.io check)
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            cargo package --locked
+          elif grep -Eq '^gx-texture\s*=.*git\s*=' Cargo.toml && ! grep -Eq '^gx-texture\s*=.*version\s*=' Cargo.toml; then
+            echo "Skipping cargo package dry-run: gx-texture is still a git-only dependency in Cargo.toml"
+          else
+            cargo package --locked
+          fi
+
+  build-c:
+    name: C99 archive (${{ matrix.target }})
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux
+            runs-on: blacksmith-4vcpu-ubuntu-2404
+            os: linux
+          - target: aarch64-macos
+            runs-on: blacksmith-6vcpu-macos-15
+            os: macos
+          - target: x86_64-windows
+            runs-on: blacksmith-4vcpu-windows-2025
+            os: windows
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build C99 library
+        run: cargo build --release --locked -p tgg-hsd-c
+
+      - name: Package C99 archive (Unix)
+        if: matrix.os != 'windows'
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME:-v0.0.0}"
+          pkg="tgg-hsd-c-${ver}-${{ matrix.target }}"
+          mkdir -p "$pkg/include" "$pkg/lib/pkgconfig" "$pkg/lib/cmake/TggHsd"
+          cp bindings/c/include/tgg_hsd.h "$pkg/include/"
+          cp target/release/libtgg_hsd.a "$pkg/lib/"
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            cp target/release/libtgg_hsd.dylib "$pkg/lib/"
+          else
+            cp target/release/libtgg_hsd.so "$pkg/lib/"
+          fi
+          sed -e "s|@PREFIX@|/usr/local|g" -e "s|@VERSION@|${ver#v}|g" \
+            bindings/c/tgg-hsd.pc.in > "$pkg/lib/pkgconfig/tgg-hsd.pc"
+          cp bindings/c/TggHsdConfig.cmake "$pkg/lib/cmake/TggHsd/"
+          cp LICENSE bindings/c/README.md "$pkg/"
+          mkdir -p dist
+          tar -czf "dist/${pkg}.tar.gz" "$pkg"
+
+      - name: Package C99 archive (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { 'v0.0.0' }
+          $pkg = "tgg-hsd-c-$ver-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force "$pkg/include", "$pkg/lib/cmake/TggHsd", "dist" | Out-Null
+          Copy-Item bindings/c/include/tgg_hsd.h "$pkg/include/"
+          Copy-Item target/release/tgg_hsd.lib, target/release/tgg_hsd.dll, target/release/tgg_hsd.dll.lib "$pkg/lib/"
+          Copy-Item bindings/c/TggHsdConfig.cmake "$pkg/lib/cmake/TggHsd/"
+          Copy-Item LICENSE, bindings/c/README.md "$pkg/"
+          Compress-Archive -Path $pkg -DestinationPath "dist/$pkg.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c-${{ matrix.target }}
+          path: dist/*
+
+  build-python:
+    name: Python wheel (${{ matrix.target }})
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux
+            runs-on: blacksmith-4vcpu-ubuntu-2404
+            manylinux: auto
+          - target: aarch64-macos
+            runs-on: blacksmith-6vcpu-macos-15
+            manylinux: "off"
+          - target: x86_64-windows
+            runs-on: blacksmith-4vcpu-windows-2025
+            manylinux: "off"
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          working-directory: bindings/python
+          args: --release --locked --out dist
+          manylinux: ${{ matrix.manylinux }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-${{ matrix.target }}
+          path: bindings/python/dist/*.whl
+
+  build-wasm:
+    name: WASM package
+    needs: [verify]
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/wasm
+
+      - name: Install matching wasm-bindgen-cli
+        run: |
+          set -euo pipefail
+          WBG_VER=$(awk '/^name = "wasm-bindgen"$/{f=1} f && /^version = /{gsub(/"/, "", $3); print $3; exit}' bindings/wasm/Cargo.lock)
+          echo "WBG_VER=$WBG_VER" >> "$GITHUB_ENV"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ env.WBG_VER }}
+
+      - name: Build, test, and pack
+        working-directory: bindings/wasm
+        run: |
+          set -euo pipefail
+          ./build.sh
+          node --test tests/smoke.mjs
+          mkdir -p dist
+          (cd pkg && npm pack --pack-destination ../dist)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm
+          path: bindings/wasm/dist/*.tgz
+
+  publish:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [verify, build-c, build-python, build-wasm]
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      HAS_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS
+
+      - name: Exchange OIDC token for crates.io publish token
+        if: env.HAS_REGISTRY_TOKEN != 'true'
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.crates-auth.outputs.token }}
+        run: cargo publish --locked
+
+      - name: Create GitHub release with C, Python, and WASM artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "tgg-hsd ${GITHUB_REF_NAME#v}" \
+              --generate-notes
+          else
+            gh release upload "$GITHUB_REF_NAME" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          fi
