@@ -37,6 +37,9 @@ extern "C" {
 /* Opaque mutable HSD archive handle (backed by BlockGraph). */
 typedef struct TggHsdArchive TggHsdArchive;
 
+/* Opaque clean-room MEP-1 gameplay fingerprint bundle (.mep1). */
+typedef struct TggHsdFingerprintBundle TggHsdFingerprintBundle;
+
 /* Heap buffer allocated by libtgg_hsd; release with tgg_hsd_buf_free(). */
 typedef struct TggHsdBuf {
     uint8_t *ptr;
@@ -184,6 +187,74 @@ TGG_HSD_API TggHsdStatus tgg_hsd_check_archive_safety(
     size_t vanilla_len,
     const uint8_t *modded,
     size_t modded_len,
+    TggHsdSafetyResult *out
+);
+
+/* Creates an empty clean-room MEP-1 fingerprint bundle. Free with tgg_hsd_bundle_free(). */
+TGG_HSD_API TggHsdFingerprintBundle *tgg_hsd_bundle_new(void);
+
+/* Decodes a serialized .mep1 binary fingerprint bundle. Free *out with tgg_hsd_bundle_free(). */
+TGG_HSD_API TggHsdStatus tgg_hsd_bundle_from_bytes(
+    const uint8_t *bytes,
+    size_t len,
+    TggHsdFingerprintBundle **out,
+    char *err_buf,
+    size_t err_cap
+);
+
+/* Serializes a fingerprint bundle into canonical .mep1 bytes. Free *out with tgg_hsd_buf_free(). */
+TGG_HSD_API TggHsdStatus tgg_hsd_bundle_to_bytes(
+    const TggHsdFingerprintBundle *bundle,
+    TggHsdBuf *out,
+    char *err_buf,
+    size_t err_cap
+);
+
+/* Frees a TggHsdFingerprintBundle handle. Safe to call with NULL. */
+TGG_HSD_API void tgg_hsd_bundle_free(TggHsdFingerprintBundle *bundle);
+
+/* Returns the number of vanilla disc stems registered in the bundle, or 0 if bundle is NULL. */
+TGG_HSD_API size_t tgg_hsd_bundle_entry_count(const TggHsdFingerprintBundle *bundle);
+
+/* Computes and inserts a Tier A costume fingerprint for `file_name` from vanilla .dat bytes. */
+TGG_HSD_API TggHsdStatus tgg_hsd_bundle_add_costume(
+    TggHsdFingerprintBundle *bundle,
+    const char *file_name,
+    const uint8_t *vanilla,
+    size_t vanilla_len,
+    char *err_buf,
+    size_t err_cap
+);
+
+/* Computes and inserts a Tier B general archive fingerprint for `file_name` from vanilla .dat bytes. */
+TGG_HSD_API TggHsdStatus tgg_hsd_bundle_add_archive(
+    TggHsdFingerprintBundle *bundle,
+    const char *file_name,
+    const uint8_t *vanilla,
+    size_t vanilla_len,
+    char *err_buf,
+    size_t err_cap
+);
+
+/* Verifies modded .dat bytes against the vanilla fingerprint registered for `file_name`. */
+TGG_HSD_API TggHsdStatus tgg_hsd_bundle_verify_file(
+    const TggHsdFingerprintBundle *bundle,
+    const char *file_name,
+    const uint8_t *modded,
+    size_t modded_len,
+    TggHsdSafetyResult *out
+);
+
+/* Identifies a renamed .dat by its sorted public roots and verifies it against the bundle.
+ * On match, writes the matched canonical stem into stem_buf (if non-NULL and stem_cap > 0)
+ * and populates *out. If unmatched or ambiguous, clears stem_buf and sets
+ * out->verdict = TGG_HSD_SAFETY_NOT_APPLICABLE. */
+TGG_HSD_API TggHsdStatus tgg_hsd_bundle_verify_by_roots(
+    const TggHsdFingerprintBundle *bundle,
+    const uint8_t *modded,
+    size_t modded_len,
+    char *stem_buf,
+    size_t stem_cap,
     TggHsdSafetyResult *out
 );
 

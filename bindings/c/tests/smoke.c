@@ -138,6 +138,37 @@ static void test_archive_roundtrip_and_edit(void) {
     assert(res.verdict == TGG_HSD_SAFETY_GAMEPLAY);
     assert(res.reason[0] != '\0');
 
+    /* Clean-room MEP-1 FingerprintBundle: build, serialize, reload, verify by name & roots. */
+    TggHsdFingerprintBundle *bundle = tgg_hsd_bundle_new();
+    assert(bundle != NULL);
+    assert(tgg_hsd_bundle_add_costume(bundle, "PlTest.dat", raw, raw_len, err, sizeof(err)) == TGG_HSD_OK);
+    assert(tgg_hsd_bundle_entry_count(bundle) == 1);
+
+    TggHsdBuf bundle_bytes = {NULL, 0};
+    assert(tgg_hsd_bundle_to_bytes(bundle, &bundle_bytes, err, sizeof(err)) == TGG_HSD_OK);
+    assert(bundle_bytes.ptr != NULL && bundle_bytes.len > 4);
+    assert(memcmp(bundle_bytes.ptr, "MEP1", 4) == 0);
+    tgg_hsd_bundle_free(bundle);
+
+    TggHsdFingerprintBundle *loaded = NULL;
+    assert(tgg_hsd_bundle_from_bytes(bundle_bytes.ptr, bundle_bytes.len, &loaded, err, sizeof(err)) == TGG_HSD_OK);
+    assert(loaded != NULL && tgg_hsd_bundle_entry_count(loaded) == 1);
+
+    assert(tgg_hsd_bundle_verify_file(loaded, "pltest.dat", saved.ptr, saved.len, &res) == TGG_HSD_OK);
+    assert(res.verdict == TGG_HSD_SAFETY_COSMETIC);
+    assert(tgg_hsd_bundle_verify_file(loaded, "pltest.dat", mutated, raw_len, &res) == TGG_HSD_OK);
+    assert(res.verdict == TGG_HSD_SAFETY_GAMEPLAY);
+    assert(strcmp(res.reason, "joint transforms") == 0);
+
+    char stem[64] = {0};
+    assert(tgg_hsd_bundle_verify_by_roots(loaded, saved.ptr, saved.len, stem, sizeof(stem), &res) == TGG_HSD_OK);
+    assert(strcmp(stem, "pltest") == 0);
+    assert(res.verdict == TGG_HSD_SAFETY_COSMETIC);
+
+    tgg_hsd_bundle_free(loaded);
+    tgg_hsd_bundle_free(NULL);
+    tgg_hsd_buf_free(bundle_bytes);
+
     tgg_hsd_buf_free(saved);
     tgg_hsd_close(arc);
 }

@@ -17,8 +17,9 @@ use tgg_hsd::hsd::{
     TObj as RustTObj, TexGraphicBank as RustTexGraphicBank, TlutDesc,
 };
 use tgg_hsd::safety::{
-    FingerprintBundle as RustFingerprintBundle, SafetyVerdict as RustSafetyVerdict,
+    FingerprintBundle as RustFingerprintBundle, GameplayFingerprint, SafetyVerdict as RustSafetyVerdict,
     check_archive as rust_check_archive, check_costume as rust_check_costume,
+    fingerprint_archive as rust_fingerprint_archive, fingerprint_costume as rust_fingerprint_costume,
 };
 use tgg_hsd::{BlockGraph as RustBlockGraph, DatFile as RustDatFile};
 
@@ -112,6 +113,7 @@ pub struct SafetyVerdict {
     kind: SafetyVerdictKind,
     reason: Option<String>,
     path: Option<String>,
+    matched_stem: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -139,6 +141,12 @@ impl SafetyVerdict {
     pub fn path(&self) -> Option<String> {
         self.path.clone()
     }
+
+    /// Matched canonical vanilla stem when produced by `FingerprintBundle.verifyByRoots`.
+    #[wasm_bindgen(getter, js_name = matchedStem)]
+    pub fn matched_stem(&self) -> Option<String> {
+        self.matched_stem.clone()
+    }
 }
 
 impl From<RustSafetyVerdict> for SafetyVerdict {
@@ -148,16 +156,19 @@ impl From<RustSafetyVerdict> for SafetyVerdict {
                 kind: SafetyVerdictKind::Cosmetic,
                 reason: None,
                 path: None,
+                matched_stem: None,
             },
             RustSafetyVerdict::NotApplicable => Self {
                 kind: SafetyVerdictKind::NotApplicable,
                 reason: None,
                 path: None,
+                matched_stem: None,
             },
             RustSafetyVerdict::Gameplay { reason, path } => Self {
                 kind: SafetyVerdictKind::Gameplay,
                 reason: Some(reason),
                 path,
+                matched_stem: None,
             },
         }
     }
@@ -183,12 +194,26 @@ pub struct FingerprintBundle {
 
 #[wasm_bindgen]
 impl FingerprintBundle {
+    /// Creates an empty clean-room MEP-1 fingerprint bundle.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            inner: RustFingerprintBundle::new(),
+        }
+    }
+
     /// Loads a serialized `MEP1` binary fingerprint bundle.
     #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, JsValue> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, JsError> {
         RustFingerprintBundle::from_bytes(bytes)
             .map(|inner| Self { inner })
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+            .map_err(js_err)
+    }
+
+    /// Serializes this bundle into canonical `.mep1` binary bytes.
+    #[wasm_bindgen(js_name = toBytes)]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.inner.to_bytes()
     }
 
     /// Number of vanilla filenames registered in this bundle.
@@ -197,20 +222,46 @@ impl FingerprintBundle {
         self.inner.entries.len()
     }
 
-    /// Verifies `modded` bytes against the vanilla fingerprint registered for `file_name`.
+    /// Computes and inserts a Tier A costume fingerprint for `fileName` from vanilla `.dat` bytes.
+    #[wasm_bindgen(js_name = addCostume)]
+    pub fn add_costume(&mut self, file_name: &str, vanilla: &[u8]) -> Result<(), JsError> {
+        let fp = rust_fingerprint_costume(vanilla).map_err(js_err)?;
+        self.inner.insert(file_name, GameplayFingerprint::Costume(fp));
+        Ok(())
+    }
+
+    /// Computes and inserts a Tier B general archive fingerprint for `fileName` from vanilla `.dat` bytes.
+    #[wasm_bindgen(js_name = addArchive)]
+    pub fn add_archive(&mut self, file_name: &str, vanilla: &[u8]) -> Result<(), JsError> {
+        let fp = rust_fingerprint_archive(vanilla).map_err(js_err)?;
+        self.inner.insert(file_name, GameplayFingerprint::Archive(fp));
+        Ok(())
+    }
+
+    /// Verifies `modded` bytes against the vanilla fingerprint registered for `fileName`.
     #[wasm_bindgen(js_name = verifyFile)]
     pub fn verify_file(&self, file_name: &str, modded: &[u8]) -> SafetyVerdict {
         self.inner.verify_file(file_name, modded).into()
     }
 
     /// Attempts to identify and verify a renamed `.dat` by matching its sorted public root symbols.
-    /// Returns `SafetyVerdict` with `kind = NotApplicable` if unmatched or ambiguous.
+    /// Populates `verdict.matchedStem` on a unique match, or returns `NotApplicable` if unmatched/ambiguous.
     #[wasm_bindgen(js_name = verifyByRoots)]
     pub fn verify_by_roots(&self, modded: &[u8]) -> SafetyVerdict {
-        self.inner
-            .verify_by_roots(modded)
-            .map_or(RustSafetyVerdict::NotApplicable, |(_, v)| v)
-            .into()
+        match self.inner.verify_by_roots(modded) {
+            Some((stem, v)) => {
+                let mut out: SafetyVerdict = v.into();
+                out.matched_stem = Some(stem);
+                out
+            }
+            None => RustSafetyVerdict::NotApplicable.into(),
+        }
+    }
+}
+
+impl Default for FingerprintBundle {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

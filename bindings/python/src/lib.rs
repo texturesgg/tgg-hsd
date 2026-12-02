@@ -27,7 +27,8 @@ use tgg_hsd::hsd::{
     TObj, TObjTevDesc, TexGraphicBank, TlutDesc, find_model_roots,
 };
 use tgg_hsd::safety::{
-    FingerprintBundle, SafetyVerdict, check_archive as rust_check_archive, check_costume as rust_check_costume,
+    FingerprintBundle, GameplayFingerprint, SafetyVerdict, check_archive as rust_check_archive,
+    check_costume as rust_check_costume, fingerprint_archive, fingerprint_costume,
 };
 use tgg_hsd::{BlockGraph, BlockId, DatFile};
 
@@ -372,6 +373,14 @@ pub struct PyFingerprintBundle {
 
 #[pymethods]
 impl PyFingerprintBundle {
+    /// Creates an empty clean-room MEP-1 fingerprint bundle.
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: FingerprintBundle::new(),
+        }
+    }
+
     /// Decodes a `.mep1` binary fingerprint bundle.
     #[staticmethod]
     fn from_bytes(data: &[u8]) -> PyResult<Self> {
@@ -380,10 +389,29 @@ impl PyFingerprintBundle {
         })
     }
 
+    /// Serializes this bundle into canonical `.mep1` binary bytes.
+    fn to_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.to_bytes())
+    }
+
     /// Number of vanilla file entries in the bundle.
     #[getter]
     fn entry_count(&self) -> usize {
         self.inner.entries.len()
+    }
+
+    /// Computes and inserts a Tier A costume fingerprint for `file_name` from vanilla `.dat` bytes.
+    fn add_costume(&mut self, file_name: &str, vanilla: &[u8]) -> PyResult<()> {
+        let fp = fingerprint_costume(vanilla).map_err(to_py_err)?;
+        self.inner.insert(file_name, GameplayFingerprint::Costume(fp));
+        Ok(())
+    }
+
+    /// Computes and inserts a Tier B general archive fingerprint for `file_name` from vanilla `.dat` bytes.
+    fn add_archive(&mut self, file_name: &str, vanilla: &[u8]) -> PyResult<()> {
+        let fp = fingerprint_archive(vanilla).map_err(to_py_err)?;
+        self.inner.insert(file_name, GameplayFingerprint::Archive(fp));
+        Ok(())
     }
 
     /// Verifies `modded` `.dat` bytes against the vanilla entry named `file_name`.

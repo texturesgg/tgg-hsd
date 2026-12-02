@@ -166,6 +166,21 @@ def test_author_model_roundtrip_and_safety():
     assert bad_verdict.kind == tgg_hsd.SafetyVerdictKind.Gameplay
     assert bad_verdict.reason is not None
 
+    # Clean-room MEP-1 FingerprintBundle round-trip and offline verification.
+    bundle = tgg_hsd.FingerprintBundle()
+    bundle.add_costume("PlTest.dat", raw)
+    assert bundle.entry_count == 1
+    encoded = bundle.to_bytes()
+    assert encoded[:4] == b"MEP1"
+    loaded = tgg_hsd.FingerprintBundle.from_bytes(encoded)
+    assert loaded.verify_file("pltest.dat", modded).is_cosmetic
+    bad_offline = loaded.verify_file("pltest.dat", bad)
+    assert bad_offline.kind == tgg_hsd.SafetyVerdictKind.Gameplay
+    matched = loaded.verify_by_roots(modded)
+    assert matched is not None
+    assert matched[0] == "pltest"
+    assert matched[1].is_cosmetic
+
 
 def test_build_pobj_chain_and_skin_bind_joint():
     g = tgg_hsd.BlockGraph()

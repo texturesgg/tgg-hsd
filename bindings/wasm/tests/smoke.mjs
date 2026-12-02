@@ -86,6 +86,21 @@ test("DatFile parse, BlockGraph edit, GC, and MEP-1 cosmetic safety", () => {
   assert.equal(badVerdict.isCosmetic, false);
   assert.equal(badVerdict.kind, hsd.SafetyVerdictKind.Gameplay);
   assert.ok(badVerdict.reason && badVerdict.reason.length > 0);
+
+  // Clean-room MEP-1 FingerprintBundle round-trip and offline verification
+  const bundle = new hsd.FingerprintBundle();
+  bundle.addCostume("PlTest.dat", raw);
+  assert.equal(bundle.entryCount, 1);
+  const encoded = bundle.toBytes();
+  const loaded = hsd.FingerprintBundle.fromBytes(encoded);
+  assert.equal(loaded.entryCount, 1);
+  assert.equal(loaded.verifyFile("pltest.dat", modded).isCosmetic, true);
+  const badOffline = loaded.verifyFile("pltest.dat", badBytes);
+  assert.equal(badOffline.kind, hsd.SafetyVerdictKind.Gameplay);
+  assert.equal(badOffline.reason, "joint transforms");
+  const byRoots = loaded.verifyByRoots(modded);
+  assert.equal(byRoots.isCosmetic, true);
+  assert.equal(byRoots.matchedStem, "pltest");
 });
 
 test("parse errors throw", () => {

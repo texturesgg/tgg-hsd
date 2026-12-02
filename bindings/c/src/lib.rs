@@ -10,7 +10,10 @@ use std::slice;
 
 use tgg_hsd::gx::{PaletteFormat, TextureFormat};
 use tgg_hsd::hsd::{ImagePalette, replace_image};
-use tgg_hsd::safety::{SafetyVerdict, check_archive, check_costume};
+use tgg_hsd::safety::{
+    FingerprintBundle, GameplayFingerprint, SafetyVerdict, check_archive, check_costume, fingerprint_archive,
+    fingerprint_costume,
+};
 use tgg_hsd::{BlockGraph, DatFile};
 
 /// Status codes matching `TggHsdStatus` in `tgg_hsd.h`.
@@ -42,6 +45,11 @@ const VERSION_CSTR: &CStr = match CStr::from_bytes_with_nul(concat!(env!("CARGO_
 pub struct TggHsdArchive {
     graph: BlockGraph,
     root_names: Vec<CString>,
+}
+
+/// Opaque clean-room MEP-1 gameplay fingerprint bundle exposed to C callers.
+pub struct TggHsdFingerprintBundle {
+    inner: FingerprintBundle,
 }
 
 impl TggHsdArchive {
@@ -575,6 +583,270 @@ pub unsafe extern "C" fn tgg_hsd_check_archive_safety(
         };
         let verdict = check_archive(v, m);
         write_safety_verdict(unsafe { &mut *out }, verdict);
+        TGG_HSD_OK
+    })
+}
+
+/// Creates an empty clean-room MEP-1 fingerprint bundle.
+#[unsafe(no_mangle)]
+pub extern "C" fn tgg_hsd_bundle_new() -> *mut TggHsdFingerprintBundle {
+    catch_unwind(|| {
+        Box::into_raw(Box::new(TggHsdFingerprintBundle {
+            inner: FingerprintBundle::new(),
+        }))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Decodes a `.mep1` binary fingerprint bundle into an opaque handle.
+///
+/// # Safety
+/// `bytes` must be valid for `len` bytes (when `len > 0`), `out` must be non-null, and
+/// `err_buf` (if non-null) must be writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_from_bytes(
+    bytes: *const u8,
+    len: usize,
+    out: *mut *mut TggHsdFingerprintBundle,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> TggHsdStatus {
+    guard_status(|| {
+        if out.is_null() {
+            return TGG_HSD_ERR_NULL_POINTER;
+        }
+        unsafe { *out = ptr::null_mut() };
+        let raw = match unsafe { slice_from_raw(bytes, len) } {
+            Ok(s) => s,
+            Err(code) => {
+                unsafe { write_err(err_buf, err_cap, "bytes pointer is null") };
+                return code;
+            }
+        };
+        match FingerprintBundle::from_bytes(raw) {
+            Ok(inner) => {
+                unsafe { *out = Box::into_raw(Box::new(TggHsdFingerprintBundle { inner })) };
+                TGG_HSD_OK
+            }
+            Err(e) => {
+                unsafe { write_err(err_buf, err_cap, &e.to_string()) };
+                TGG_HSD_ERR_PARSE
+            }
+        }
+    })
+}
+
+/// Serializes `bundle` into canonical `.mep1` binary bytes owned by the caller.
+///
+/// # Safety
+/// `bundle` and `out` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_to_bytes(
+    bundle: *const TggHsdFingerprintBundle,
+    out: *mut TggHsdBuf,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> TggHsdStatus {
+    guard_status(|| {
+        if bundle.is_null() || out.is_null() {
+            unsafe { write_err(err_buf, err_cap, "null bundle or output pointer") };
+            return TGG_HSD_ERR_NULL_POINTER;
+        }
+        unsafe {
+            (*out).ptr = ptr::null_mut();
+            (*out).len = 0;
+        }
+        let bytes = unsafe { &*bundle }.inner.to_bytes();
+        if !bytes.is_empty() {
+            let mut boxed = bytes.into_boxed_slice();
+            let len = boxed.len();
+            let ptr = boxed.as_mut_ptr();
+            std::mem::forget(boxed);
+            unsafe {
+                (*out).ptr = ptr;
+                (*out).len = len;
+            }
+        }
+        TGG_HSD_OK
+    })
+}
+
+/// Frees a bundle handle returned by [`tgg_hsd_bundle_new`] or [`tgg_hsd_bundle_from_bytes`].
+///
+/// # Safety
+/// `bundle` must either be `NULL` or a valid bundle handle not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_free(bundle: *mut TggHsdFingerprintBundle) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !bundle.is_null() {
+            unsafe { drop(Box::from_raw(bundle)) };
+        }
+    }));
+}
+
+/// Returns the number of entries in `bundle`, or `0` if `bundle` is `NULL`.
+///
+/// # Safety
+/// `bundle` must be `NULL` or a valid bundle handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_entry_count(bundle: *const TggHsdFingerprintBundle) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        if bundle.is_null() {
+            0
+        } else {
+            unsafe { &*bundle }.inner.entries.len()
+        }
+    }))
+    .unwrap_or(0)
+}
+
+/// Computes and inserts a Tier A costume fingerprint for `file_name` from vanilla `.dat` bytes.
+///
+/// # Safety
+/// `bundle` and `file_name` must be valid non-null pointers, `vanilla` valid for `vanilla_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_add_costume(
+    bundle: *mut TggHsdFingerprintBundle,
+    file_name: *const c_char,
+    vanilla: *const u8,
+    vanilla_len: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> TggHsdStatus {
+    guard_status(|| {
+        if bundle.is_null() || file_name.is_null() {
+            return TGG_HSD_ERR_NULL_POINTER;
+        }
+        let Ok(name) = unsafe { CStr::from_ptr(file_name) }.to_str() else {
+            unsafe { write_err(err_buf, err_cap, "file_name is not valid UTF-8") };
+            return TGG_HSD_ERR_INVALID_ARG;
+        };
+        let raw = match unsafe { slice_from_raw(vanilla, vanilla_len) } {
+            Ok(s) => s,
+            Err(code) => {
+                unsafe { write_err(err_buf, err_cap, "vanilla pointer is null") };
+                return code;
+            }
+        };
+        match fingerprint_costume(raw) {
+            Ok(fp) => {
+                unsafe { &mut *bundle }
+                    .inner
+                    .insert(name, GameplayFingerprint::Costume(fp));
+                TGG_HSD_OK
+            }
+            Err(e) => {
+                unsafe { write_err(err_buf, err_cap, &e.to_string()) };
+                TGG_HSD_ERR_PARSE
+            }
+        }
+    })
+}
+
+/// Computes and inserts a Tier B general archive fingerprint for `file_name` from vanilla `.dat` bytes.
+///
+/// # Safety
+/// `bundle` and `file_name` must be valid non-null pointers, `vanilla` valid for `vanilla_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_add_archive(
+    bundle: *mut TggHsdFingerprintBundle,
+    file_name: *const c_char,
+    vanilla: *const u8,
+    vanilla_len: usize,
+    err_buf: *mut c_char,
+    err_cap: usize,
+) -> TggHsdStatus {
+    guard_status(|| {
+        if bundle.is_null() || file_name.is_null() {
+            return TGG_HSD_ERR_NULL_POINTER;
+        }
+        let Ok(name) = unsafe { CStr::from_ptr(file_name) }.to_str() else {
+            unsafe { write_err(err_buf, err_cap, "file_name is not valid UTF-8") };
+            return TGG_HSD_ERR_INVALID_ARG;
+        };
+        let raw = match unsafe { slice_from_raw(vanilla, vanilla_len) } {
+            Ok(s) => s,
+            Err(code) => {
+                unsafe { write_err(err_buf, err_cap, "vanilla pointer is null") };
+                return code;
+            }
+        };
+        match fingerprint_archive(raw) {
+            Ok(fp) => {
+                unsafe { &mut *bundle }
+                    .inner
+                    .insert(name, GameplayFingerprint::Archive(fp));
+                TGG_HSD_OK
+            }
+            Err(e) => {
+                unsafe { write_err(err_buf, err_cap, &e.to_string()) };
+                TGG_HSD_ERR_PARSE
+            }
+        }
+    })
+}
+
+/// Verifies `modded` bytes against the vanilla fingerprint registered for `file_name`.
+///
+/// # Safety
+/// `bundle`, `file_name`, and `out` must be valid non-null pointers; `modded` valid for `modded_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_verify_file(
+    bundle: *const TggHsdFingerprintBundle,
+    file_name: *const c_char,
+    modded: *const u8,
+    modded_len: usize,
+    out: *mut TggHsdSafetyResult,
+) -> TggHsdStatus {
+    guard_status(|| {
+        if bundle.is_null() || file_name.is_null() || out.is_null() {
+            return TGG_HSD_ERR_NULL_POINTER;
+        }
+        let Ok(name) = unsafe { CStr::from_ptr(file_name) }.to_str() else {
+            return TGG_HSD_ERR_INVALID_ARG;
+        };
+        let Ok(m) = (unsafe { slice_from_raw(modded, modded_len) }) else {
+            return TGG_HSD_ERR_NULL_POINTER;
+        };
+        let verdict = unsafe { &*bundle }.inner.verify_file(name, m);
+        write_safety_verdict(unsafe { &mut *out }, verdict);
+        TGG_HSD_OK
+    })
+}
+
+/// Identifies a renamed `.dat` by its sorted public roots and verifies it against `bundle`.
+///
+/// # Safety
+/// `bundle` and `out` must be valid non-null pointers; `modded` valid for `modded_len` bytes;
+/// `stem_buf` (if non-null) writable for `stem_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tgg_hsd_bundle_verify_by_roots(
+    bundle: *const TggHsdFingerprintBundle,
+    modded: *const u8,
+    modded_len: usize,
+    stem_buf: *mut c_char,
+    stem_cap: usize,
+    out: *mut TggHsdSafetyResult,
+) -> TggHsdStatus {
+    guard_status(|| {
+        if bundle.is_null() || out.is_null() {
+            return TGG_HSD_ERR_NULL_POINTER;
+        }
+        if !stem_buf.is_null() && stem_cap > 0 {
+            unsafe { *stem_buf = 0 };
+        }
+        let Ok(m) = (unsafe { slice_from_raw(modded, modded_len) }) else {
+            return TGG_HSD_ERR_NULL_POINTER;
+        };
+        match unsafe { &*bundle }.inner.verify_by_roots(m) {
+            Some((stem, verdict)) => {
+                unsafe { write_err(stem_buf, stem_cap, &stem) };
+                write_safety_verdict(unsafe { &mut *out }, verdict);
+            }
+            None => {
+                write_safety_verdict(unsafe { &mut *out }, SafetyVerdict::NotApplicable);
+            }
+        }
         TGG_HSD_OK
     })
 }
