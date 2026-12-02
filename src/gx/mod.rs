@@ -129,6 +129,12 @@ impl GxAttrName {
         }
     }
 
+    /// Returns `true` if this attribute is the position/normal or a texture matrix index (`0..=8`).
+    #[must_use]
+    pub const fn is_matrix_index(self) -> bool {
+        (self as u32) <= Self::Tex7MtxIdx as u32
+    }
+
     /// Returns `true` if this attribute is `Tex0..=Tex7`.
     #[must_use]
     pub const fn is_tex_coord(self) -> bool {
@@ -259,4 +265,24 @@ pub enum GxComponent {
     Number(GxCompType),
     /// Color component format.
     Color(GxCompTypeClr),
+}
+
+impl GxComponent {
+    /// Returns the numeric component format if this is `Number`.
+    #[must_use]
+    pub const fn number(self) -> Option<GxCompType> {
+        match self {
+            Self::Number(n) => Some(n),
+            Self::Color(_) => None,
+        }
+    }
+
+    /// Returns the color component format if this is `Color`.
+    #[must_use]
+    pub const fn color(self) -> Option<GxCompTypeClr> {
+        match self {
+            Self::Number(_) => None,
+            Self::Color(c) => Some(c),
+        }
+    }
 }

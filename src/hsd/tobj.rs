@@ -70,6 +70,7 @@ pub mod tev_active {
     pub const TEV1_A: u32 = 1 << 11;
     pub const COLOR_TEV: u32 = 1 << 30;
     pub const ALPHA_TEV: u32 = 1 << 31;
+    pub const DECLARED_MASK: u32 = 0xC000_0FFF;
 }
 
 /// Texture Object (`HSD_TObjDesc`).
@@ -226,6 +227,18 @@ impl TObjTevDesc {
             active: source.u32(0x1C)?,
         })
     }
+
+    /// Returns `true` when custom color TEV evaluation is enabled.
+    #[must_use]
+    pub const fn color_tev_active(&self) -> bool {
+        self.active & tev_active::COLOR_TEV != 0
+    }
+
+    /// Returns `true` when custom alpha TEV evaluation is enabled.
+    #[must_use]
+    pub const fn alpha_tev_active(&self) -> bool {
+        self.active & tev_active::ALPHA_TEV != 0
+    }
 }
 
 /// Image descriptor (`HSD_ImageDesc`, `0x18` bytes).
@@ -260,6 +273,25 @@ impl ImageDesc {
             min_lod: source.f32(0x10)?,
             max_lod: source.f32(0x14)?,
         })
+    }
+
+    /// Returns the short GX texture format name (e.g. `"CMP"`, `"RGBA8"`, `"CI8"`).
+    #[must_use]
+    pub const fn format_name(&self) -> &'static str {
+        match self.format {
+            0 => "I4",
+            1 => "I8",
+            2 => "IA4",
+            3 => "IA8",
+            4 => "RGB565",
+            5 => "RGB5A3",
+            6 => "RGBA8",
+            8 => "CI4",
+            9 => "CI8",
+            10 => "CI14X2",
+            14 => "CMP",
+            _ => "Unknown",
+        }
     }
 }
 
