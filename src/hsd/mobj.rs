@@ -161,6 +161,18 @@ pub struct Material {
     pub shininess: f32,
 }
 
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            ambient: [128, 128, 128, 255],
+            diffuse: [255, 255, 255, 255],
+            specular: [255, 255, 255, 255],
+            alpha: 1.0,
+            shininess: 50.0,
+        }
+    }
+}
+
 impl Material {
     /// Parses a `Material` at `offset` in `dat`.
     pub fn parse(dat: &DatFile, offset: u32) -> Result<Self, DescriptorParseError> {

@@ -9,7 +9,7 @@ Pure-Rust, zero-unsafe (`#![forbid(unsafe_code)]`) HAL HSD (`.dat`) archive engi
   - Mutable `BlockGraph` with lossless block splitting (opaque/`m-ex` structs survive byte-for-byte), first-class `ExternSymbol` fixup chains, per-block alignment (`4`/`32` bytes), contiguous-layout pinning (`pin_to_prev`), opt-in `gc_unreachable`, and opt-in exact-byte `deduplicate_buffers`.
 - **Typed HSD Descriptors & Mutators (`hsd`):**
   - Scene graph: `JObj`, `DObj`, `MObj`, `Material`, `PEDesc`, `TObj`, `ImageDesc`, `TlutDesc`, `TObjTevDesc`, `PObj` (`GxAttribute`, skinning envelopes), `RObj`, `WObj`, `CObj`, `LObj`, `FogDesc`, `SceneDesc`/`DynamicModelDesc`, `MapHead`, and particle texture banks (`TexGraphicBank`/`TexGraphic`).
-  - Typed mutators & builders: `replace_image`, `replace_palette`, `replace_tex_bank`, `set_material_colors`, `set_jobj_transform`, `add_material`, `add_pe_desc`, `add_image`, `add_tobj`, `add_mobj`, `add_dobj`, `add_jobj`.
+  - Typed mutators & builders: `replace_image`, `replace_images`, `point_image_desc`, `replace_palette`, `replace_tex_bank`, `set_material_colors`, `set_jobj_transform`, `add_material`, `add_pe_desc`, `add_image`, `add_tobj`, `add_mobj`, `add_dobj`, `add_jobj` (`TObjSpec`/`MObjSpec`/`DObjSpec`/`JObjSpec`).
 - **GX Texture & Geometry Codecs (`gx`):**
   - Texture decode/encode/quantization via [`gx-texture`](https://github.com/texturesgg/gx-texture).
   - Bounded GX display-list parser (`decode_display_list`), triangulated vertex decoder (`decode_primitives`), and enveloped `PObj` mesh encoder (`build_pobj`).

@@ -331,7 +331,7 @@ fn replace_fox_texture_resizes_and_stays_mep1_cosmetic() {
     use tgg_hsd::gx::TextureFormat;
     use tgg_hsd::gx::display_list::decode_display_list;
     use tgg_hsd::gx::texture::decode_image;
-    use tgg_hsd::hsd::{DObj, ImageDesc, JObj, MObj, PObj, TObj, replace_image};
+    use tgg_hsd::hsd::{DObj, ImageDesc, ImagePalette, JObj, MObj, PObj, TObj, replace_image};
     use tgg_hsd::safety::{SafetyVerdict, check_costume};
 
     let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
@@ -397,7 +397,16 @@ fn replace_fox_texture_resizes_and_stays_mep1_cosmetic() {
     // Replace that texture with a brand-new 64x64 CMPR texture via BlockGraph.
     let mut graph = BlockGraph::from_dat(&dat).unwrap();
     let rgba: Vec<u8> = [255u8, 64, 0, 255].repeat(64 * 64);
-    replace_image(&mut graph, img_desc_off, &rgba, 64, 64, TextureFormat::Cmpr, None).unwrap();
+    replace_image(
+        &mut graph,
+        img_desc_off,
+        &rgba,
+        64,
+        64,
+        TextureFormat::Cmpr,
+        ImagePalette::None,
+    )
+    .unwrap();
     let modded = graph.to_bytes().unwrap();
 
     // Must still be MEP-1 Tier A cosmetic-safe!
@@ -421,7 +430,7 @@ fn replace_fox_texture_resizes_and_stays_mep1_cosmetic() {
 #[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
 fn replace_battlefield_stage_texture_stays_mep1_cosmetic() {
     use tgg_hsd::gx::TextureFormat;
-    use tgg_hsd::hsd::{DObj, JObj, MObj, MapHead, TObj, replace_image, set_jobj_transform};
+    use tgg_hsd::hsd::{DObj, ImagePalette, JObj, MObj, MapHead, TObj, replace_image, set_jobj_transform};
     use tgg_hsd::safety::{SafetyVerdict, check_archive};
 
     let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
@@ -481,7 +490,16 @@ fn replace_battlefield_stage_texture_stays_mep1_cosmetic() {
     // 1. Replace a stage texture with a 64x64 CMPR texture -> MUST stay MEP-1 Cosmetic!
     let mut graph = BlockGraph::from_dat(&dat).unwrap();
     let rgba: Vec<u8> = [32u8, 128, 255, 255].repeat(64 * 64);
-    replace_image(&mut graph, img_desc_off, &rgba, 64, 64, TextureFormat::Cmpr, None).unwrap();
+    replace_image(
+        &mut graph,
+        img_desc_off,
+        &rgba,
+        64,
+        64,
+        TextureFormat::Cmpr,
+        ImagePalette::None,
+    )
+    .unwrap();
     let modded = graph.to_bytes().unwrap();
     assert_eq!(check_archive(&vanilla, &modded), SafetyVerdict::Cosmetic);
 
@@ -505,7 +523,7 @@ fn replace_battlefield_stage_texture_stays_mep1_cosmetic() {
 #[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
 fn replace_hud_and_effect_textures_stay_mep1_cosmetic() {
     use tgg_hsd::gx::TextureFormat;
-    use tgg_hsd::hsd::{DObj, JObj, MObj, TObj, replace_image, set_jobj_transform};
+    use tgg_hsd::hsd::{DObj, ImagePalette, JObj, MObj, TObj, replace_image, set_jobj_transform};
     use tgg_hsd::safety::{SafetyVerdict, check_archive};
 
     let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
@@ -586,7 +604,16 @@ fn replace_hud_and_effect_textures_stay_mep1_cosmetic() {
 
     let mut hud_graph = BlockGraph::from_dat(&ifall_dat).unwrap();
     let rgba: Vec<u8> = [255u8, 220, 40, 255].repeat(32 * 32);
-    replace_image(&mut hud_graph, hud_img, &rgba, 32, 32, TextureFormat::Cmpr, None).unwrap();
+    replace_image(
+        &mut hud_graph,
+        hud_img,
+        &rgba,
+        32,
+        32,
+        TextureFormat::Cmpr,
+        ImagePalette::None,
+    )
+    .unwrap();
     let ifall_modded = hud_graph.to_bytes().unwrap();
     assert_eq!(check_archive(&ifall_vanilla, &ifall_modded), SafetyVerdict::Cosmetic);
 
@@ -619,7 +646,16 @@ fn replace_hud_and_effect_textures_stay_mep1_cosmetic() {
     let (ef_joint, ef_img) = ef_pair.expect("EfCoData has an effect JObj with an ImageDesc");
 
     let mut ef_graph = BlockGraph::from_dat(&ef_dat).unwrap();
-    replace_image(&mut ef_graph, ef_img, &rgba, 32, 32, TextureFormat::Cmpr, None).unwrap();
+    replace_image(
+        &mut ef_graph,
+        ef_img,
+        &rgba,
+        32,
+        32,
+        TextureFormat::Cmpr,
+        ImagePalette::None,
+    )
+    .unwrap();
     let ef_modded = ef_graph.to_bytes().unwrap();
     assert_eq!(check_archive(&ef_vanilla, &ef_modded), SafetyVerdict::Cosmetic);
 
@@ -645,8 +681,8 @@ fn slice4_scene_descriptors_tex_bank_and_pobj_authoring_on_iso() {
     use tgg_hsd::gx::encode::{EnvelopeSpec, MeshInput, MeshVertex, PObjBuildOptions, build_pobj};
     use tgg_hsd::gx::vertex::decode_primitives;
     use tgg_hsd::hsd::{
-        CObj, FogDesc, JObj, LObj, MapHead, Material, PObj, RObj, SceneDesc, TexGraphicBank, add_dobj, add_image,
-        add_material, add_mobj, add_tobj, replace_tex_bank,
+        CObj, DObjSpec, FogDesc, JObj, LObj, MObjSpec, MapHead, Material, PObj, RObj, SceneDesc, TObjSpec,
+        TexGraphicBank, add_dobj, add_image, add_material, add_mobj, add_tobj, replace_tex_bank,
     };
     use tgg_hsd::safety::{SafetyVerdict, check_archive, check_costume};
 
@@ -784,28 +820,31 @@ fn slice4_scene_descriptors_tex_bank_and_pobj_authoring_on_iso() {
     let (img_blk, tlut_blk) = add_image(&mut fox_graph, &rgba, 16, 16, TextureFormat::Cmpr, None).unwrap();
     let tobj_blk = add_tobj(
         &mut fox_graph,
-        None,
-        0,
-        4,
-        1,
-        1,
-        0x0004_0000,
-        1.0,
-        Some(img_blk),
-        tlut_blk,
-    );
-    let mat_blk = add_material(
-        &mut fox_graph,
-        &Material {
-            ambient: [128, 128, 128, 255],
-            diffuse: [255, 255, 255, 255],
-            specular: [255, 255, 255, 255],
-            alpha: 1.0,
-            shininess: 50.0,
+        &TObjSpec {
+            flags: 0x0004_0000,
+            image: Some(img_blk),
+            tlut: tlut_blk,
+            ..Default::default()
         },
     );
-    let mobj_blk = add_mobj(&mut fox_graph, 0x15, Some(tobj_blk), Some(mat_blk), None);
-    let dobj_blk = add_dobj(&mut fox_graph, None, Some(mobj_blk), Some(new_pobj));
+    let mat_blk = add_material(&mut fox_graph, &Material::default());
+    let mobj_blk = add_mobj(
+        &mut fox_graph,
+        &MObjSpec {
+            render_flags: 0x15,
+            tobj: Some(tobj_blk),
+            material: Some(mat_blk),
+            ..Default::default()
+        },
+    );
+    let dobj_blk = add_dobj(
+        &mut fox_graph,
+        &DObjSpec {
+            mobj: Some(mobj_blk),
+            pobj: Some(new_pobj),
+            ..Default::default()
+        },
+    );
     fox_graph.block_mut(j_blk).unwrap().set_reloc(0x10, dobj_blk, 0);
 
     let fox_modded = fox_graph.to_bytes().unwrap();

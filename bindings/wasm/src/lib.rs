@@ -9,7 +9,7 @@ use tgg_hsd::hsd::anim::{
     FigaTree as RustFigaTree, FighterAjBank as RustFighterAjBank, decode_keyframes as rust_decode_keyframes,
 };
 use tgg_hsd::hsd::edit::{
-    replace_image as rust_replace_image, set_jobj_transform as rust_set_jobj_transform,
+    ImagePalette, replace_image as rust_replace_image, set_jobj_transform as rust_set_jobj_transform,
     set_material_colors as rust_set_material_colors,
 };
 use tgg_hsd::hsd::{
@@ -894,15 +894,19 @@ impl BlockGraph {
         palette_format: Option<PaletteFormat>,
     ) -> Result<usize, JsError> {
         let pal = match (tlut_desc_offset, palette_format) {
-            (Some(off), Some(fmt)) => Some((off, fmt.into())),
-            (None, None) => None,
+            (Some(off), Some(fmt)) => ImagePalette::Rebuild {
+                tlut_desc_offset: off,
+                format: fmt.into(),
+                max_colors: None,
+            },
+            (None, None) => ImagePalette::None,
             _ => {
                 return Err(JsError::new(
                     "tlutDescOffset and paletteFormat must both be supplied or both omitted",
                 ));
             }
         };
-        let id = rust_replace_image(
+        let res = rust_replace_image(
             &mut self.inner,
             image_desc_offset,
             rgba,
@@ -912,7 +916,7 @@ impl BlockGraph {
             pal,
         )
         .map_err(js_err)?;
-        Ok(id.0)
+        Ok(res.texel_block.0)
     }
 
     /// Updates a `JObj`'s rest transform (`rotation`, `scale`, `translation` as 3-element arrays).

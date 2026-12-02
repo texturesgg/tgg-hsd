@@ -9,7 +9,7 @@ use std::ptr;
 use std::slice;
 
 use tgg_hsd::gx::{PaletteFormat, TextureFormat};
-use tgg_hsd::hsd::replace_image;
+use tgg_hsd::hsd::{ImagePalette, replace_image};
 use tgg_hsd::safety::{SafetyVerdict, check_archive, check_costume};
 use tgg_hsd::{BlockGraph, DatFile};
 
@@ -496,9 +496,13 @@ pub unsafe extern "C" fn tgg_hsd_replace_image(
                 unsafe { write_err(err_buf, err_cap, "unsupported GX palette format") };
                 return TGG_HSD_ERR_UNSUPPORTED;
             };
-            Some((tlut_desc_offset, pal_fmt))
+            ImagePalette::Rebuild {
+                tlut_desc_offset,
+                format: pal_fmt,
+                max_colors: None,
+            }
         } else {
-            None
+            ImagePalette::None
         };
         let arc_mut = unsafe { &mut *arc };
         match replace_image(

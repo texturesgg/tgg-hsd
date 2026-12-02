@@ -63,9 +63,11 @@ test("DatFile parse, BlockGraph edit, GC, and MEP-1 cosmetic safety", () => {
   assert.equal(decoded.length, 8 * 8 * 4);
 
   const graph = dat.toBlockGraph();
+  const blocksBefore = graph.blockCount;
   const rgba = new Uint8Array(4 * 4 * 4).fill(0xff);
   graph.replaceImage(0x40, rgba, 4, 4, hsd.TextureFormat.Rgba8);
-  assert.ok(graph.gcUnreachable() >= 1);
+  assert.equal(graph.blockCount, blocksBefore);
+  assert.equal(graph.gcUnreachable(), 0);
   graph.deduplicateBuffers();
   const modded = graph.toBytes();
 

@@ -73,6 +73,9 @@ pub struct Block {
     pub relocs: Vec<Reloc>,
     /// Original data-section offset when imported via [`BlockGraph::from_dat`], or `None` for newly added blocks.
     pub original_offset: Option<u32>,
+    /// Original byte length when imported via [`BlockGraph::from_dat`], preserved across
+    /// in-place mutations so [`BlockGraph::locate_original_offset`] never shadows later blocks.
+    pub original_len: u32,
 }
 
 impl Block {
@@ -85,6 +88,7 @@ impl Block {
             pin_to_prev: false,
             relocs: Vec::new(),
             original_offset: None,
+            original_len: 0,
         }
     }
 
@@ -314,6 +318,7 @@ impl BlockGraph {
             block_starts.push(start);
             let mut block = Block::new(dat.data[start..end].to_vec(), 1);
             block.original_offset = u32::try_from(start).ok();
+            block.original_len = u32::try_from(end - start).unwrap_or(u32::MAX);
             blocks.push(block);
         }
 
@@ -323,6 +328,7 @@ impl BlockGraph {
             block_starts.push(data_len);
             let mut block = Block::new(Vec::new(), 1);
             block.original_offset = u32::try_from(data_len).ok();
+            block.original_len = 0;
             blocks.push(block);
         }
 
@@ -433,8 +439,8 @@ impl BlockGraph {
             let Some(start) = block.original_offset else {
                 continue;
             };
-            let end = start.saturating_add(block.bytes.len() as u32);
-            if data_offset >= start && (data_offset < end || (data_offset == start && block.bytes.is_empty())) {
+            let end = start.saturating_add(block.original_len);
+            if data_offset >= start && (data_offset < end || (data_offset == start && block.original_len == 0)) {
                 return Some((BlockId(idx), data_offset - start));
             }
         }
@@ -477,6 +483,43 @@ impl BlockGraph {
             }
         }
         refs
+    }
+
+    /// Returns `true` if `target` is an unpinned pure-data leaf block whose only
+    /// references across the graph are ordinary relocations at `allowed_sites`
+    /// (with `target_offset == 0`), with no public roots or external fixup sites
+    /// pointing to it and no outgoing relocations of its own.
+    #[must_use]
+    pub fn is_exclusively_owned_leaf(&self, target: BlockId, allowed_sites: &[(BlockId, u32)]) -> bool {
+        let Some(block) = self.blocks.get(target.0) else {
+            return false;
+        };
+        if !block.relocs.is_empty() || block.pin_to_prev {
+            return false;
+        }
+        if self.blocks.get(target.0 + 1).is_some_and(|next| next.pin_to_prev) {
+            return false;
+        }
+        if self.roots.iter().any(|root| root.block == target) {
+            return false;
+        }
+        if self
+            .externs
+            .iter()
+            .any(|ext| ext.sites.iter().any(|site| site.block == target))
+        {
+            return false;
+        }
+        for (idx, owner) in self.blocks.iter().enumerate() {
+            for reloc in &owner.relocs {
+                if reloc.target == target
+                    && (reloc.target_offset != 0 || !allowed_sites.contains(&(BlockId(idx), reloc.offset)))
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Explicitly removes blocks unreachable from any public root or external fixup site,

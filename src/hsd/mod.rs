@@ -28,8 +28,9 @@ pub use anim::{
 pub use cobj::{CObj, CameraProjection};
 pub use dobj::DObj;
 pub use edit::{
-    EditError, add_dobj, add_image, add_jobj, add_material, add_mobj, add_pe_desc, add_tobj, replace_image,
-    replace_palette, replace_tex_bank, set_jobj_transform, set_material_colors,
+    DObjSpec, EditError, ImagePalette, JObjSpec, MObjSpec, ReplaceImageResult, TObjSpec, add_dobj, add_image, add_jobj,
+    add_material, add_mobj, add_pe_desc, add_tobj, point_image_desc, replace_image, replace_images, replace_palette,
+    replace_tex_bank, set_jobj_transform, set_material_colors,
 };
 pub use fog::FogDesc;
 pub use jobj::JObj;

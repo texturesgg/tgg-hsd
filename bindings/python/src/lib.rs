@@ -14,8 +14,8 @@ use tgg_hsd::hsd::anim::{
     evaluate_track as rust_evaluate_track,
 };
 use tgg_hsd::hsd::edit::{
-    add_dobj, add_image, add_jobj, add_material, add_mobj, add_tobj, replace_image as rust_replace_image,
-    set_jobj_transform, set_material_colors,
+    DObjSpec, ImagePalette, JObjSpec, MObjSpec, TObjSpec, add_dobj, add_image, add_jobj, add_material, add_mobj,
+    add_tobj, replace_image as rust_replace_image, set_jobj_transform, set_material_colors,
 };
 use tgg_hsd::hsd::{
     CObj, CameraProjection, DObj, FogDesc, ImageDesc, JObj, LObj, MObj, MapHead, Material, PObj, SceneDesc, TObj,
@@ -1606,15 +1606,19 @@ impl PyBlockGraph {
         palette_format: Option<PyPaletteFormat>,
     ) -> PyResult<usize> {
         let pal = match (tlut_desc_offset, palette_format) {
-            (Some(off), Some(fmt)) => Some((off, fmt.into())),
-            (None, None) => None,
+            (Some(off), Some(fmt)) => ImagePalette::Rebuild {
+                tlut_desc_offset: off,
+                format: fmt.into(),
+                max_colors: None,
+            },
+            (None, None) => ImagePalette::None,
             _ => {
                 return Err(PyValueError::new_err(
                     "tlut_desc_offset and palette_format must both be supplied or both omitted",
                 ));
             }
         };
-        let id = rust_replace_image(
+        let res = rust_replace_image(
             &mut self.inner,
             image_desc_offset,
             rgba,
@@ -1624,7 +1628,7 @@ impl PyBlockGraph {
             pal,
         )
         .map_err(to_py_err)?;
-        Ok(id.0)
+        Ok(res.texel_block.0)
     }
 
     /// Updates a `JObj`'s rest transform `(rotation, scale, translation)`.
@@ -1694,15 +1698,18 @@ impl PyBlockGraph {
     ) -> usize {
         add_tobj(
             &mut self.inner,
-            next_block.map(BlockId),
-            tex_map_id,
-            tex_gen_src,
-            wrap_s,
-            wrap_t,
-            flags,
-            blending,
-            image_block.map(BlockId),
-            tlut_block.map(BlockId),
+            &TObjSpec {
+                next: next_block.map(BlockId),
+                tex_map_id,
+                tex_gen_src,
+                wrap_s,
+                wrap_t,
+                flags,
+                blending,
+                image: image_block.map(BlockId),
+                tlut: tlut_block.map(BlockId),
+                ..Default::default()
+            },
         )
         .0
     }
@@ -1718,10 +1725,12 @@ impl PyBlockGraph {
     ) -> usize {
         add_mobj(
             &mut self.inner,
-            render_flags,
-            tobj_block.map(BlockId),
-            material_block.map(BlockId),
-            pe_desc_block.map(BlockId),
+            &MObjSpec {
+                render_flags,
+                tobj: tobj_block.map(BlockId),
+                material: material_block.map(BlockId),
+                pe_desc: pe_desc_block.map(BlockId),
+            },
         )
         .0
     }
@@ -1731,9 +1740,11 @@ impl PyBlockGraph {
     fn add_dobj(&mut self, mobj_block: Option<usize>, pobj_block: Option<usize>, next_block: Option<usize>) -> usize {
         add_dobj(
             &mut self.inner,
-            next_block.map(BlockId),
-            mobj_block.map(BlockId),
-            pobj_block.map(BlockId),
+            &DObjSpec {
+                next: next_block.map(BlockId),
+                mobj: mobj_block.map(BlockId),
+                pobj: pobj_block.map(BlockId),
+            },
         )
         .0
     }
@@ -1755,15 +1766,17 @@ impl PyBlockGraph {
     ) -> usize {
         add_jobj(
             &mut self.inner,
-            flags,
-            child_block.map(BlockId),
-            next_block.map(BlockId),
-            dobj_block.map(BlockId),
-            [rotation.0, rotation.1, rotation.2],
-            [scale.0, scale.1, scale.2],
-            [translation.0, translation.1, translation.2],
-            inverse_bind_block.map(BlockId),
-            robj_block.map(BlockId),
+            &JObjSpec {
+                flags,
+                child: child_block.map(BlockId),
+                next: next_block.map(BlockId),
+                dobj: dobj_block.map(BlockId),
+                rotation: [rotation.0, rotation.1, rotation.2],
+                scale: [scale.0, scale.1, scale.2],
+                translation: [translation.0, translation.1, translation.2],
+                inverse_bind: inverse_bind_block.map(BlockId),
+                robj: robj_block.map(BlockId),
+            },
         )
         .0
     }

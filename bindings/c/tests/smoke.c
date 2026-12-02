@@ -102,17 +102,19 @@ static void test_archive_roundtrip_and_edit(void) {
     assert(found.block_index == info.block_index);
     assert(tgg_hsd_root_find(arc, "nonexistent", &found) == TGG_HSD_ERR_NOT_FOUND);
 
+    size_t blocks_before = tgg_hsd_block_count(arc);
     /* Replace the ImageDesc at 0x40 with a 4x4 RGBA8 texture (format = 6). */
     uint8_t rgba[4 * 4 * 4];
     memset(rgba, 0xFF, sizeof(rgba));
     assert(tgg_hsd_replace_image(
         arc, 0x40, rgba, sizeof(rgba), 4, 4, 6, false, 0, 0, err, sizeof(err)
     ) == TGG_HSD_OK);
+    /* Exclusive texel leaf block is reused in-place (no leaked dead block). */
+    assert(tgg_hsd_block_count(arc) == blocks_before);
 
-    /* GC unreachable blocks (should collect the orphaned old texel buffer). */
     size_t removed = 0;
     assert(tgg_hsd_gc_unreachable(arc, &removed) == TGG_HSD_OK);
-    assert(removed >= 1);
+    assert(removed == 0);
 
     size_t deduped = 0;
     assert(tgg_hsd_deduplicate_buffers(arc, &deduped) == TGG_HSD_OK);
