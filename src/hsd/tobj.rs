@@ -73,6 +73,72 @@ pub mod tev_active {
     pub const DECLARED_MASK: u32 = 0xC000_0FFF;
 }
 
+/// HSD-specific `TObj` TEV alpha-input selectors.
+#[allow(missing_docs)]
+pub mod tev_alpha_input {
+    pub const TEXA: u8 = 4;
+    pub const ZERO: u8 = 7;
+    pub const KONST_R: u8 = 0x40;
+    pub const KONST_G: u8 = 0x41;
+    pub const KONST_B: u8 = 0x42;
+    pub const KONST_A: u8 = 0x43;
+    pub const TEX0_A: u8 = 0x44;
+    pub const TEX1_A: u8 = 0x45;
+}
+
+/// GX operation ordinals used by custom `TObj` TEV descriptors.
+#[allow(missing_docs)]
+pub mod tev_op {
+    pub const ADD: u8 = 0;
+    pub const SUB: u8 = 1;
+    pub const R8_GT: u8 = 8;
+    pub const R8_EQ: u8 = 9;
+    pub const GR16_GT: u8 = 10;
+    pub const GR16_EQ: u8 = 11;
+    pub const BGR24_GT: u8 = 12;
+    pub const BGR24_EQ: u8 = 13;
+    pub const RGB8_GT: u8 = 14;
+    pub const A8_GT: u8 = 14;
+    pub const RGB8_EQ: u8 = 15;
+    pub const A8_EQ: u8 = 15;
+}
+
+/// GX TEV bias values.
+#[allow(missing_docs)]
+pub mod tev_bias {
+    pub const ZERO: u8 = 0;
+    pub const ADD_HALF: u8 = 1;
+    pub const SUB_HALF: u8 = 2;
+}
+
+/// GX TEV scale values.
+#[allow(missing_docs)]
+pub mod tev_scale {
+    pub const SCALE_1: u8 = 0;
+    pub const SCALE_2: u8 = 1;
+    pub const SCALE_4: u8 = 2;
+    pub const DIVIDE_2: u8 = 3;
+}
+
+/// HSD-specific `TObj` TEV color-input selectors.
+#[allow(missing_docs)]
+pub mod tev_color_input {
+    pub const TEXC: u8 = 8;
+    pub const TEXA: u8 = 9;
+    pub const ONE: u8 = 12;
+    pub const HALF: u8 = 13;
+    pub const ZERO: u8 = 15;
+    pub const KONST_RGB: u8 = 0x80;
+    pub const KONST_RRR: u8 = 0x81;
+    pub const KONST_GGG: u8 = 0x82;
+    pub const KONST_BBB: u8 = 0x83;
+    pub const KONST_AAA: u8 = 0x84;
+    pub const TEX0_RGB: u8 = 0x85;
+    pub const TEX0_AAA: u8 = 0x86;
+    pub const TEX1_RGB: u8 = 0x87;
+    pub const TEX1_AAA: u8 = 0x88;
+}
+
 /// Texture Object (`HSD_TObjDesc`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TObj {
