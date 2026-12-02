@@ -21,9 +21,9 @@ pub mod wobj;
 
 pub use anim::{
     AObj, AjBankError, AjEntry, AjEntryLayout, AnimJoint, EncodedFObj, FObj, FObjError, FigaTrack, FigaTrackInput,
-    FigaTree, FigaTreeError, FighterAjBank, FracFormat, Interpolation, Keyframe, MatAnim, MatAnimJoint, RObjAnimJoint,
-    ShapeAnim, ShapeAnimDObj, ShapeAnimJoint, TexAnim, add_anim_joint, add_aobj, add_figa_tree, add_fobj,
-    decode_keyframes, encode_keyframes, evaluate_track,
+    FigaTree, FigaTreeError, FigaTreeLimits, FighterAjBank, FracFormat, Interpolation, Keyframe, MatAnim, MatAnimJoint,
+    RObjAnimJoint, ShapeAnim, ShapeAnimDObj, ShapeAnimJoint, TexAnim, add_anim_joint, add_aobj, add_figa_tree,
+    add_fobj, decode_keyframes, encode_keyframes, evaluate_track,
 };
 pub use cobj::{CObj, CameraProjection};
 pub use dobj::DObj;

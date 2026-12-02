@@ -442,8 +442,26 @@ impl FigaTrack {
     }
 }
 
+/// Resource limits for [`FigaTree::parse_with_limits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FigaTreeLimits {
+    /// Maximum per-node track count entries allowed.
+    pub max_nodes: usize,
+    /// Maximum total tracks across all nodes allowed.
+    pub max_tracks: usize,
+}
+
+impl Default for FigaTreeLimits {
+    fn default() -> Self {
+        Self {
+            max_nodes: MAX_FIGA_NODES,
+            max_tracks: MAX_FIGA_TRACKS,
+        }
+    }
+}
+
 /// Error parsing a [`FigaTree`].
-#[derive(Debug, Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum FigaTreeError {
     /// Header or sub-table out of bounds.
@@ -469,7 +487,7 @@ pub enum FigaTreeError {
         /// Signed byte value.
         value: i8,
     },
-    /// Exceeded [`MAX_FIGA_NODES`] or [`MAX_FIGA_TRACKS`].
+    /// Exceeded [`FigaTreeLimits::max_nodes`] or [`FigaTreeLimits::max_tracks`].
     #[error("FigaTree exceeded {kind} limit ({limit})")]
     LimitExceeded {
         /// Resource kind.
@@ -480,8 +498,13 @@ pub enum FigaTreeError {
 }
 
 impl FigaTree {
-    /// Parses a [`FigaTree`] at `offset` in `dat`.
+    /// Parses a [`FigaTree`] at `offset` in `dat` using [`FigaTreeLimits::default`].
     pub fn parse(dat: &DatFile, offset: u32) -> Result<Self, FigaTreeError> {
+        Self::parse_with_limits(dat, offset, FigaTreeLimits::default())
+    }
+
+    /// Parses a [`FigaTree`] at `offset` in `dat`, enforcing `limits`.
+    pub fn parse_with_limits(dat: &DatFile, offset: u32, limits: FigaTreeLimits) -> Result<Self, FigaTreeError> {
         let start = offset as usize;
         let end = start.checked_add(0x14).ok_or(FigaTreeError::OutOfBounds)?;
         if end > dat.data.len() {
@@ -492,16 +515,18 @@ impl FigaTree {
         let flags = read_u32_at(&dat.data, start + 4).ok_or(FigaTreeError::OutOfBounds)?;
         let end_frame = f32::from_bits(read_u32_at(&dat.data, start + 8).ok_or(FigaTreeError::OutOfBounds)?);
 
+        let nodes_field = offset.checked_add(0x0C).ok_or(FigaTreeError::OutOfBounds)?;
+        let tracks_field = offset.checked_add(0x10).ok_or(FigaTreeError::OutOfBounds)?;
         let nodes_offset = dat
-            .resolve_required_pointer(offset + 0x0C)
+            .resolve_required_pointer(nodes_field)
             .map_err(|source| FigaTreeError::Pointer {
-                offset: offset + 0x0C,
+                offset: nodes_field,
                 source,
             })?;
         let tracks_offset = dat
-            .resolve_required_pointer(offset + 0x10)
+            .resolve_required_pointer(tracks_field)
             .map_err(|source| FigaTreeError::Pointer {
-                offset: offset + 0x10,
+                offset: tracks_field,
                 source,
             })?;
 
@@ -519,10 +544,10 @@ impl FigaTree {
                     value: signed,
                 });
             }
-            if track_counts.len() >= MAX_FIGA_NODES {
+            if track_counts.len() >= limits.max_nodes {
                 return Err(FigaTreeError::LimitExceeded {
                     kind: "node",
-                    limit: MAX_FIGA_NODES,
+                    limit: limits.max_nodes,
                 });
             }
             track_counts.push(raw);
@@ -531,15 +556,18 @@ impl FigaTree {
             return Err(FigaTreeError::UnterminatedNodeList);
         }
 
-        let total_tracks: usize = track_counts.iter().map(|&c| usize::from(c)).sum();
-        if total_tracks > MAX_FIGA_TRACKS {
+        let total_tracks = track_counts.iter().try_fold(0usize, |sum, &c| {
+            sum.checked_add(usize::from(c)).ok_or(FigaTreeError::OutOfBounds)
+        })?;
+        if total_tracks > limits.max_tracks {
             return Err(FigaTreeError::LimitExceeded {
                 kind: "track",
-                limit: MAX_FIGA_TRACKS,
+                limit: limits.max_tracks,
             });
         }
+        let tracks_bytes = total_tracks.checked_mul(0x0C).ok_or(FigaTreeError::OutOfBounds)?;
         let tracks_bytes_end = (tracks_offset as usize)
-            .checked_add(total_tracks * 0x0C)
+            .checked_add(tracks_bytes)
             .ok_or(FigaTreeError::OutOfBounds)?;
         if tracks_bytes_end > dat.data.len() {
             return Err(FigaTreeError::OutOfBounds);
@@ -556,7 +584,10 @@ impl FigaTree {
                 let frac_value = dat.data[desc_off + 5];
                 let frac_slope = dat.data[desc_off + 6];
                 let reserved = dat.data[desc_off + 7];
-                let ptr_field = (desc_off + 8) as u32;
+                let ptr_field = u32::try_from(desc_off)
+                    .ok()
+                    .and_then(|o| o.checked_add(8))
+                    .ok_or(FigaTreeError::OutOfBounds)?;
                 let packed_data_offset =
                     dat.resolve_required_pointer(ptr_field)
                         .map_err(|source| FigaTreeError::Pointer {

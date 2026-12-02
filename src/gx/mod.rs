@@ -258,6 +258,12 @@ impl GxCompTypeClr {
             Self::Rgbx8 | Self::Rgba8 => 4,
         }
     }
+
+    /// Returns `true` if this format stores an alpha channel (`RGBA4`, `RGBA6`, `RGBA8`).
+    #[must_use]
+    pub const fn has_alpha(self) -> bool {
+        matches!(self, Self::Rgba4 | Self::Rgba6 | Self::Rgba8)
+    }
 }
 
 /// Component type of a GX vertex attribute: color format for `CLR0`/`CLR1`, numeric otherwise.

@@ -130,3 +130,95 @@ impl JObj {
         Ok(Some(rows))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DatPointerError;
+
+    fn dat_with_data(data: Vec<u8>) -> DatFile {
+        dat_with_relocations(data, Vec::new())
+    }
+
+    fn dat_with_relocations(data: Vec<u8>, relocation_sites: Vec<u32>) -> DatFile {
+        DatFile::from_parts(data, Vec::new(), relocation_sites)
+    }
+
+    #[test]
+    fn jobj_pointer_fields_report_exact_relocation_errors() {
+        for (relative, field) in [
+            (0x00_u32, "class_name"),
+            (0x08, "child"),
+            (0x0c, "next"),
+            (0x10, "union"),
+            (0x38, "inverse_bind"),
+            (0x3c, "robj"),
+        ] {
+            let mut data = vec![0; 0x40];
+            let field_offset = relative as usize;
+            data[field_offset..field_offset + 4].copy_from_slice(&4_u32.to_be_bytes());
+            assert_eq!(
+                JObj::parse(&dat_with_data(data), 0).unwrap_err(),
+                DescriptorParseError::InvalidPointer {
+                    descriptor: "JObj",
+                    field,
+                    field_offset: relative,
+                    source: DatPointerError::MissingRelocation,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn union_is_dobj_only_without_spline_or_particle_flags() {
+        let with_flags = |flags: u32| {
+            let mut data = vec![0; 0x80];
+            data[0x04..0x08].copy_from_slice(&flags.to_be_bytes());
+            data[0x10..0x14].copy_from_slice(&0x40u32.to_be_bytes());
+            JObj::parse(&dat_with_relocations(data, vec![0x10]), 0).expect("JObj")
+        };
+        assert_eq!(with_flags(0).dobj_ptr, Some(0x40));
+        for f in [flags::SPLINE, flags::PTCL, flags::SPLINE | flags::PTCL] {
+            let jobj = with_flags(f);
+            assert_eq!(jobj.union_ptr, Some(0x40));
+            assert_eq!(jobj.dobj_ptr, None);
+        }
+        assert_eq!(
+            JObj::parse(&dat_with_data(vec![0; 0x3f]), 0).unwrap_err(),
+            DescriptorParseError::Truncated {
+                descriptor: "JObj",
+                offset: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn inverse_bind_rows_preserves_absence_and_rejects_truncated_data() {
+        let empty = dat_with_data(vec![0; 0x40]);
+        let absent = JObj::parse(&empty, 0).unwrap();
+        assert!(absent.inverse_bind_rows(&empty).unwrap().is_none());
+
+        let rows = [[1.0f32, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0], [9.0, 10.0, 11.0, 12.0]];
+        let mut complete_data = vec![0; 0x70];
+        complete_data[0x38..0x3c].copy_from_slice(&0x40u32.to_be_bytes());
+        for (index, value) in rows.iter().copied().flatten().enumerate() {
+            let offset = 0x40 + index * 4;
+            complete_data[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        let complete_dat = dat_with_relocations(complete_data, vec![0x38]);
+        let complete = JObj::parse(&complete_dat, 0).unwrap();
+        assert_eq!(complete.inverse_bind_rows(&complete_dat).unwrap(), Some(rows));
+
+        let mut truncated_data = vec![0; 0x60];
+        truncated_data[0x38..0x3c].copy_from_slice(&0x50u32.to_be_bytes());
+        let truncated_dat = dat_with_relocations(truncated_data, vec![0x38]);
+        let truncated = JObj::parse(&truncated_dat, 0).unwrap();
+        assert_eq!(
+            truncated.inverse_bind_rows(&truncated_dat).unwrap_err(),
+            DescriptorParseError::Truncated {
+                descriptor: "InverseBindTransform",
+                offset: 0x50,
+            }
+        );
+    }
+}

@@ -148,8 +148,8 @@ fn decode_vertex(dat: &DatFile, attributes: &[GxAttribute], raw: &RawVertex) -> 
                 }
             }
             GxAttrName::Color0 => {
-                if let Some(rgba) = raw.color0_direct {
-                    vtx.color0 = rgba.map(|c| f32::from(c) / 255.0);
+                if let Some(color) = raw.color0_direct {
+                    vtx.color0 = color.rgba.map(|c| f32::from(c) / 255.0);
                 } else if let Some(idx) = raw.color0_idx
                     && attr.attr_type != GxAttrType::Direct
                 {
