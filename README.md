@@ -1,24 +1,47 @@
 # tgg-hsd
 
-Pure-Rust, zero-unsafe (`#![forbid(unsafe_code)]`) HAL HSD (`.dat`) archive parser, mutable `BlockGraph`, and deterministic relocator.
+Pure-Rust, zero-unsafe (`#![forbid(unsafe_code)]`) HAL HSD (`.dat`) archive engine, GX mesh/animation codecs, and `MEP-1` cosmetic-safety verifier, with first-party C99, Python (Blender), and WebAssembly bindings.
 
-## Capabilities (v0.1 — raw archive layer)
+## Capabilities
 
-- **Bounded `DatFile` parser (`raw`):** validates header extents, ordinary relocation sites, public root symbols, and external fixup chains with explicit resource limits.
-- **Mutable `BlockGraph` & deterministic serializer:**
-  - Lossless block splitting at all relocation targets and public roots (untouched/opaque structs survive byte-for-byte).
-  - First-class external fixup chains (`ExternSymbol`) kept separate from ordinary relocations.
-  - Per-block alignment (`1` on lossless import, `4`/`32` for new HSD structs and GX buffers) and contiguous-layout pinning.
-  - Never silently drops orphan blocks.
-  - Compiles for native targets and `wasm32-unknown-unknown`.
+- **Archive & Relocator (`raw`):**
+  - Bounded `DatFile` parser validating header extents, ordinary relocation sites, public roots, and external symbol fixup chains.
+  - Mutable `BlockGraph` with lossless block splitting (opaque/`m-ex` structs survive byte-for-byte), first-class `ExternSymbol` fixup chains, per-block alignment (`4`/`32` bytes), contiguous-layout pinning (`pin_to_prev`), opt-in `gc_unreachable`, and opt-in exact-byte `deduplicate_buffers`.
+- **Typed HSD Descriptors & Mutators (`hsd`):**
+  - Scene graph: `JObj`, `DObj`, `MObj`, `Material`, `PEDesc`, `TObj`, `ImageDesc`, `TlutDesc`, `TObjTevDesc`, `PObj` (`GxAttribute`, skinning envelopes), `RObj`, `WObj`, `CObj`, `LObj`, `FogDesc`, `SceneDesc`/`DynamicModelDesc`, `MapHead`, and particle texture banks (`TexGraphicBank`/`TexGraphic`).
+  - Typed mutators & builders: `replace_image`, `replace_palette`, `replace_tex_bank`, `set_material_colors`, `set_jobj_transform`, `add_material`, `add_pe_desc`, `add_image`, `add_tobj`, `add_mobj`, `add_dobj`, `add_jobj`.
+- **GX Texture & Geometry Codecs (`gx`):**
+  - Texture decode/encode/quantization via [`gx-texture`](https://github.com/texturesgg/gx-texture).
+  - Bounded GX display-list parser (`decode_display_list`), triangulated vertex decoder (`decode_primitives`), and enveloped `PObj` mesh encoder (`build_pobj`).
+- **Animations & Fighter AJ Banks (`hsd::anim`):**
+  - `AObj`, `FObj`, `AnimJoint`, `RObjAnimJoint`, `MatAnimJoint`/`MatAnim`/`TexAnim`, `ShapeAnimJoint`/`ShapeAnimDObj`/`ShapeAnim`, `FigaTree`/`FigaTrack`.
+  - Packed `FObj` keyframe codec (`decode_keyframes`, cubic Hermite `evaluate_track`, auto-quantizing `encode_keyframes`), builders (`add_fobj`, `add_aobj`, `add_anim_joint`, `add_figa_tree`), and `PlXxAJ.dat` bank scanner/rebuilder (`FighterAjBank`).
+- **`MEP-1` Cosmetic-Safety Verifier (`safety` feature):**
+  - Tier A (`check_costume`) for fighter costume archives and Tier B (`check_archive`) for stages, effects, HUD, menus, and costumes — zero DWARF/ELF dependencies, fail-closed.
+
+## Bindings
+
+| Ecosystem | Directory | Package / Artifact |
+| --- | --- | --- |
+| **C99 / C++ / Zig / Swift / C#** | `bindings/c` | `libtgg_hsd` + `include/tgg_hsd.h` (`TggHsdConfig.cmake`, `tgg-hsd.pc.in`) |
+| **Python 3.11+ (Blender)** | `bindings/python` | `tgg-hsd` (`abi3-py311` PyO3 wheel, `import tgg_hsd`) |
+| **JavaScript / TypeScript (WASM)** | `bindings/wasm` | `@texturesgg/hsd` (`./web`, `./bundler`, `./nodejs`) |
 
 ## Verification
 
 ```bash
-direnv exec . cargo test
-# Full vanilla NTSC 1.02 Melee ISO round-trip test (opt-in):
+# Rust workspace (crate + C99 ABI)
+direnv exec . cargo test --locked --workspace --all-features
+
+# Full vanilla NTSC 1.02 Melee ISO corpus test (opt-in)
 TGG_MELEE_ISO=~/Games/Slippi/'Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).iso' \
-  direnv exec . cargo test --release --test iso_roundtrip -- --ignored --nocapture
+  direnv exec . cargo test --release --all-features --test iso_roundtrip -- --ignored --nocapture
+
+# Python wheel + pytest
+(cd bindings/python && direnv exec ../.. maturin build --release --locked --out dist)
+
+# WASM build + Node.js tests
+(cd bindings/wasm && direnv exec ../.. ./build.sh && direnv exec ../.. node --test tests/smoke.mjs)
 ```
 
 ## License

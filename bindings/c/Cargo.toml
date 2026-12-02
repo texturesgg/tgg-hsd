@@ -1,0 +1,28 @@
+[package]
+name = "tgg-hsd-c"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Saavylab LLC <jayson@saavylab.com>"]
+repository = "https://github.com/texturesgg/tgg-hsd"
+description = "C99 ABI bindings for tgg-hsd"
+publish = false
+
+[lib]
+name = "tgg_hsd"
+crate-type = ["staticlib", "cdylib"]
+doc = false
+doctest = false
+
+[features]
+default = []
+parallel = ["tgg-hsd/parallel"]
+
+[dependencies]
+tgg-hsd = { path = "../..", features = ["safety"] }
+
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

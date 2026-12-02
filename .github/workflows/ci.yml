@@ -14,21 +14,159 @@ jobs:
     name: Rust
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
+
       - uses: Swatinem/rust-cache@v2
+
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: WASM check
-        run: cargo check --locked --features safety --target wasm32-unknown-unknown
+
+      - name: Lint
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+      - name: Lint for wasm
+        run: cargo clippy --locked --features safety --target wasm32-unknown-unknown -- -D warnings
+
       - name: Test
-        run: cargo test --locked --all-features
+        run: |
+          cargo test --locked --workspace
+          cargo test --locked --workspace --all-features
+
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --all-features --no-deps
+
+  c-abi:
+    name: C99 ABI (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            runs-on: blacksmith-4vcpu-ubuntu-2404
+            os: linux
+          - name: macOS
+            runs-on: blacksmith-6vcpu-macos-15
+            os: macos
+          - name: Windows
+            runs-on: blacksmith-4vcpu-windows-2025
+            os: windows
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build C99 library
+        run: cargo build --release --locked -p tgg-hsd-c
+
+      - name: Test C99 static, shared, and C++17 (Unix)
+        if: matrix.os != 'windows'
+        run: |
+          set -euo pipefail
+          RPATH_FLAG="-Wl,-rpath,$PWD/target/release"
+          STATIC_LIBS="-lpthread -ldl -lm"
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -Ibindings/c/include \
+            bindings/c/tests/smoke.c target/release/libtgg_hsd.a $STATIC_LIBS -o smoke-static
+          ./smoke-static
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -Ibindings/c/include \
+            bindings/c/tests/smoke.c -Ltarget/release "$RPATH_FLAG" -ltgg_hsd -o smoke-shared
+          ./smoke-shared
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -Ibindings/c/include \
+            -x c++ bindings/c/tests/smoke.c -x none target/release/libtgg_hsd.a $STATIC_LIBS -o smoke-cpp
+          ./smoke-cpp
+
+      - name: Setup MSVC
+        if: matrix.os == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Test C99 static and DLL (Windows)
+        if: matrix.os == 'windows'
+        shell: cmd
+        run: |
+          cl /nologo /W4 /WX /DTGG_HSD_STATIC /Ibindings\c\include bindings\c\tests\smoke.c target\release\tgg_hsd.lib ws2_32.lib userenv.lib bcrypt.lib ntdll.lib /Fe:smoke-static.exe
+          smoke-static.exe
+          copy /Y target\release\tgg_hsd.dll .
+          cl /nologo /W4 /WX /Ibindings\c\include bindings\c\tests\smoke.c target\release\tgg_hsd.dll.lib /Fe:smoke-shared.exe
+          smoke-shared.exe
+
+  python:
+    name: Python (abi3-py311)
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/python
+
+      - name: Format and lint
+        working-directory: bindings/python
+        run: |
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets --features extension-module -- -D warnings
+
+      - name: Build wheel and run pytest
+        working-directory: bindings/python
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet maturin pytest
+          maturin build --release --locked --out dist
+          python -m pip install --quiet dist/tgg_hsd-*.whl
+          pytest -v tests/
+
+  wasm:
+    name: WASM / JS
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/wasm
+
+      - name: Install matching wasm-bindgen-cli
+        run: |
+          set -euo pipefail
+          WBG_VER=$(awk '/^name = "wasm-bindgen"$/{f=1} f && /^version = /{gsub(/"/, "", $3); print $3; exit}' bindings/wasm/Cargo.lock)
+          echo "WBG_VER=$WBG_VER" >> "$GITHUB_ENV"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ env.WBG_VER }}
+
+      - name: Format, lint, build, and test
+        working-directory: bindings/wasm
+        run: |
+          set -euo pipefail
+          cargo fmt -- --check
+          cargo clippy --locked --target wasm32-unknown-unknown --all-targets -- -D warnings
+          ./build.sh
+          node --test tests/smoke.mjs

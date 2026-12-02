@@ -1,0 +1,50 @@
+{
+  "name": "@texturesgg/hsd",
+  "version": "0.1.0",
+  "description": "WebAssembly HAL HSD (.dat) archive parser, mutable block graph, mesh/animation codecs, and MEP-1 cosmetic-safety verifier",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/texturesgg/tgg-hsd.git",
+    "directory": "bindings/wasm"
+  },
+  "keywords": ["gamecube", "wii", "hsd", "dat", "melee", "wasm"],
+  "main": "./nodejs/tgg_hsd.js",
+  "module": "./bundler/tgg_hsd.js",
+  "types": "./bundler/tgg_hsd.d.ts",
+  "exports": {
+    ".": {
+      "node": {
+        "types": "./nodejs/tgg_hsd.d.ts",
+        "require": "./nodejs/tgg_hsd.js",
+        "default": "./nodejs/tgg_hsd.js"
+      },
+      "browser": {
+        "types": "./web/tgg_hsd.d.ts",
+        "import": "./web/tgg_hsd.js"
+      },
+      "import": {
+        "types": "./bundler/tgg_hsd.d.ts",
+        "default": "./bundler/tgg_hsd.js"
+      },
+      "default": {
+        "types": "./web/tgg_hsd.d.ts",
+        "default": "./web/tgg_hsd.js"
+      }
+    },
+    "./web": {
+      "types": "./web/tgg_hsd.d.ts",
+      "default": "./web/tgg_hsd.js"
+    },
+    "./bundler": {
+      "types": "./bundler/tgg_hsd.d.ts",
+      "default": "./bundler/tgg_hsd.js"
+    },
+    "./nodejs": {
+      "types": "./nodejs/tgg_hsd.d.ts",
+      "default": "./nodejs/tgg_hsd.js"
+    }
+  },
+  "files": ["web/", "bundler/", "nodejs/", "README.md", "LICENSE"],
+  "sideEffects": false
+}

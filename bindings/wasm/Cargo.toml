@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "tgg-hsd-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Saavylab LLC <jayson@saavylab.com>"]
+repository = "https://github.com/texturesgg/tgg-hsd"
+description = "WebAssembly / JavaScript / TypeScript bindings for tgg-hsd"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tgg-hsd = { path = "../..", features = ["safety"] }
+wasm-bindgen = "0.2.130"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

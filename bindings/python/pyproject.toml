@@ -1,0 +1,34 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "tgg-hsd"
+version = "0.1.0"
+description = "HAL HSD (.dat) archive parser, mutable block graph, mesh/animation codecs, and MEP-1 cosmetic-safety verifier"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Saavylab LLC", email = "jayson@saavylab.com" }]
+keywords = ["gamecube", "wii", "hsd", "dat", "melee", "blender"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Graphics",
+]
+
+[project.urls]
+Repository = "https://github.com/texturesgg/tgg-hsd"
+
+[tool.maturin]
+python-source = "python"
+module-name = "tgg_hsd._tgg_hsd"
+features = ["extension-module"]
+strip = true

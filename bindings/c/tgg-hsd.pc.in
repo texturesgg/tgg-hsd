@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: tgg-hsd
+Description: HAL HSD (.dat) archive engine and MEP-1 cosmetic-safety verifier (C99 ABI)
+Version: @VERSION@
+Libs: -L${libdir} -ltgg_hsd
+Cflags: -I${includedir}

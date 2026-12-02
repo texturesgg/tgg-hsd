@@ -1,2 +1,12 @@
 /target
+**/target
 .direnv/
+.pytest_cache/
+__pycache__/
+*.pyc
+/bindings/c/build/
+/bindings/python/.venv/
+/bindings/python/dist/
+/bindings/python/python/tgg_hsd/*.so
+/bindings/python/python/tgg_hsd/*.pyd
+/bindings/wasm/pkg/

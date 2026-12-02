@@ -36,12 +36,19 @@
             ])
             fenixPackages.targets.wasm32-unknown-unknown.stable.rust-std
           ];
+          python = pkgs.python3.withPackages (ps: [ ps.pytest ]);
         in
         pkgs.mkShell {
           packages = [
             rustToolchain
+            pkgs.cmake
             pkgs.git
+            pkgs.maturin
+            pkgs.nodejs
+            pkgs.pkg-config
             pkgs.rust-analyzer
+            pkgs.wasm-bindgen-cli
+            python
           ];
           RUST_BACKTRACE = "1";
         };
