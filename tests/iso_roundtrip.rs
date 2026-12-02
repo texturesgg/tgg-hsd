@@ -113,3 +113,76 @@ fn round_trip_all_vanilla_melee_dats() {
          {total_relocs} relocs, {total_externs} externs)"
     );
 }
+
+#[cfg(feature = "safety")]
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn safety_verifies_vanilla_melee_costumes_and_archives() {
+    use std::collections::HashMap;
+    use tgg_hsd::safety::{SafetyVerdict, check_archive, check_costume};
+
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let entries = list_iso_files(&mut file);
+
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut self_checked = 0usize;
+
+    for (name, offset, size) in entries {
+        if !name.ends_with(".dat") && !name.ends_with(".usd") {
+            continue;
+        }
+        let mut raw = vec![0u8; size];
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.read_exact(&mut raw).unwrap();
+
+        if DatFile::parse(&raw).is_err() {
+            continue;
+        }
+        assert_eq!(
+            check_archive(&raw, &raw),
+            SafetyVerdict::Cosmetic,
+            "{name}: self-check failed"
+        );
+        self_checked += 1;
+        if matches!(name.as_str(), "PlFxNr.dat" | "PlFcNr.dat" | "PlMsNr.dat") {
+            files.insert(name, raw);
+        }
+    }
+
+    for costume_name in ["PlFxNr.dat", "PlFcNr.dat", "PlMsNr.dat"] {
+        let raw = files
+            .get(costume_name)
+            .unwrap_or_else(|| panic!("missing {costume_name}"));
+        assert_eq!(
+            check_costume(raw, raw),
+            SafetyVerdict::Cosmetic,
+            "costume self-check {costume_name} failed"
+        );
+    }
+
+    // Mutate a joint transform in PlFxNr.dat via BlockGraph -> must fail Tier A.
+    let fox = &files["PlFxNr.dat"];
+    let dat = DatFile::parse(fox).unwrap();
+    let mut graph = BlockGraph::from_dat(&dat).unwrap();
+    let joint_root = graph
+        .roots
+        .iter()
+        .find(|r| r.name.ends_with("_joint"))
+        .expect("fox joint root")
+        .block;
+    graph.block_mut(joint_root).unwrap().bytes[0x2C..0x30].copy_from_slice(&99.0f32.to_be_bytes());
+    let bad_fox = graph.to_bytes().unwrap();
+    assert!(matches!(
+        check_costume(fox, &bad_fox),
+        SafetyVerdict::Gameplay { reason, .. } if reason == "joint transforms"
+    ));
+
+    // Cross-character costumes must fail Tier A.
+    assert!(matches!(
+        check_costume(&files["PlFxNr.dat"], &files["PlMsNr.dat"]),
+        SafetyVerdict::Gameplay { .. }
+    ));
+
+    eprintln!("iso_safety: {self_checked} vanilla archives self-checked + costume checks verified");
+}

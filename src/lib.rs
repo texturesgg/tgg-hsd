@@ -4,6 +4,8 @@
 //! fixup chain validation, and [`BlockGraph`] lossless editing and serialization.
 
 pub mod raw;
+#[cfg(feature = "safety")]
+pub mod safety;
 
 pub use raw::graph::{Block, BlockGraph, BlockId, BlockSite, ExternSymbol, Reloc, RootEntry, SerializeError};
 pub use raw::header::{DATA_SECTION_OFFSET, DatHeader};
