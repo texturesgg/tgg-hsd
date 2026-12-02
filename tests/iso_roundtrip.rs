@@ -793,6 +793,7 @@ fn slice4_scene_descriptors_tex_bank_and_pobj_authoring_on_iso() {
                 tex0: Some([0.0, 0.0]),
                 color0: None,
                 envelope_index: 0,
+                ..Default::default()
             },
             MeshVertex {
                 position: [2.0, 0.0, 0.0],
@@ -800,6 +801,7 @@ fn slice4_scene_descriptors_tex_bank_and_pobj_authoring_on_iso() {
                 tex0: Some([1.0, 0.0]),
                 color0: None,
                 envelope_index: 0,
+                ..Default::default()
             },
             MeshVertex {
                 position: [0.0, 2.0, 0.0],
@@ -807,6 +809,7 @@ fn slice4_scene_descriptors_tex_bank_and_pobj_authoring_on_iso() {
                 tex0: Some([0.0, 1.0]),
                 color0: None,
                 envelope_index: 0,
+                ..Default::default()
             },
         ],
         triangles: vec![[0, 1, 2]],
@@ -1253,4 +1256,47 @@ fn fingerprints_match_two_file_safety_across_melee_iso() {
         bundle.fingerprints.len(),
         encoded.len()
     );
+}
+
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn deduplicate_buffers_preserves_melee_stages_and_costumes() {
+    use tgg_hsd::safety::{SafetyVerdict, check_archive, check_costume};
+
+    let iso_path = std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO");
+    let mut file = File::open(&iso_path).unwrap();
+    let entries = list_iso_files(&mut file);
+
+    let read_named = |file: &mut File, target: &str| -> Vec<u8> {
+        let (_, offset, size) = entries
+            .iter()
+            .find(|(n, _, _)| n == target)
+            .unwrap_or_else(|| panic!("missing ISO entry {target}"));
+        let mut raw = vec![0u8; *size];
+        file.seek(SeekFrom::Start(*offset)).unwrap();
+        file.read_exact(&mut raw).unwrap();
+        raw
+    };
+
+    for name in ["GrPs.dat", "GrPs.usd", "GrNBa.dat", "GrSt.dat", "GrIz.dat"] {
+        let bytes = read_named(&mut file, name);
+        let dat = DatFile::parse(&bytes).unwrap();
+        let mut graph = BlockGraph::from_dat(&dat).unwrap();
+        let merged = graph.deduplicate_buffers();
+        assert_eq!(merged, 0, "{name}: untouched original blocks must not be merged");
+        let rebuilt = graph.to_bytes().unwrap();
+        assert_eq!(
+            check_archive(&bytes, &rebuilt),
+            SafetyVerdict::Cosmetic,
+            "{name} must stay MEP-1 Cosmetic after deduplicate_buffers()"
+        );
+    }
+    for name in ["PlFxNr.dat", "PlMrNr.dat"] {
+        let bytes = read_named(&mut file, name);
+        let dat = DatFile::parse(&bytes).unwrap();
+        let mut graph = BlockGraph::from_dat(&dat).unwrap();
+        assert_eq!(graph.deduplicate_buffers(), 0);
+        let rebuilt = graph.to_bytes().unwrap();
+        assert_eq!(check_costume(&bytes, &rebuilt), SafetyVerdict::Cosmetic);
+    }
 }

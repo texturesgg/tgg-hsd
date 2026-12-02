@@ -431,6 +431,22 @@ impl BlockGraph {
         self.blocks.get_mut(id.0)
     }
 
+    /// Removes any ordinary relocation at `(block, offset)` and zeroes its 4-byte slot.
+    /// Returns `true` if a relocation was removed.
+    pub fn clear_reloc(&mut self, block: BlockId, offset: u32) -> bool {
+        self.blocks.get_mut(block.0).is_some_and(|b| b.clear_reloc(offset))
+    }
+
+    /// Sets or clears the `pin_to_prev` contiguous-layout flag on `block`.
+    /// Returns `true` if `block` exists.
+    pub fn set_pin_to_prev(&mut self, block: BlockId, pinned: bool) -> bool {
+        let Some(blk) = self.blocks.get_mut(block.0) else {
+            return false;
+        };
+        blk.pin_to_prev = pinned;
+        true
+    }
+
     /// Finds the `(BlockId, offset_in_block)` corresponding to an original data-section
     /// offset from the [`DatFile`] this graph was imported from.
     #[must_use]
@@ -612,11 +628,15 @@ impl BlockGraph {
         removed
     }
 
-    /// Explicitly deduplicates identical pure-data leaf blocks using exact byte equality
-    /// (never lossy hashing), rewriting all relocations to the canonical block and
-    /// removing duplicate blocks. Returns the number of blocks removed.
+    /// Explicitly deduplicates identical newly added pure-data leaf blocks using exact
+    /// byte equality (never lossy hashing), rewriting all relocations to the canonical
+    /// block and removing duplicate blocks. Returns the number of blocks removed.
     ///
-    /// Never merges blocks that:
+    /// Never merges or modifies blocks that:
+    /// - originated from [`BlockGraph::from_dat`] (`original_offset.is_some()`), because
+    ///   original archives may contain contiguous C arrays or un-relocated interior tables
+    ///   (such as stage `map_head` tables) whose layout must remain intact,
+    /// - are not referenced by any ordinary relocation,
     /// - contain any ordinary relocations,
     /// - are referenced by a public root or external fixup site,
     /// - participate in a `pin_to_prev` chain, or
@@ -628,6 +648,14 @@ impl BlockGraph {
         }
 
         let mut protected = vec![false; n];
+        let mut referenced = vec![false; n];
+        for block in &self.blocks {
+            for reloc in &block.relocs {
+                if reloc.target.0 < n {
+                    referenced[reloc.target.0] = true;
+                }
+            }
+        }
         for root in &self.roots {
             if root.block.0 < n {
                 protected[root.block.0] = true;
@@ -654,7 +682,12 @@ impl BlockGraph {
         let mut any_merged = false;
 
         for idx in 0..n {
-            if protected[idx] || !self.blocks[idx].relocs.is_empty() || self.blocks[idx].bytes.is_empty() {
+            if protected[idx]
+                || self.blocks[idx].original_offset.is_some()
+                || !referenced[idx]
+                || !self.blocks[idx].relocs.is_empty()
+                || self.blocks[idx].bytes.is_empty()
+            {
                 continue;
             }
             if let Some(&canon) = canonical_by_bytes.get(&self.blocks[idx].bytes) {
@@ -1062,5 +1095,30 @@ mod tests {
         assert_eq!(p0, p1);
         assert_eq!(p0 % 32, 0);
         assert_eq!(buf_c.0, 3);
+    }
+
+    #[test]
+    fn deduplicate_buffers_never_breaks_original_contiguous_blocks() {
+        // Construct a DAT whose contiguous array has two identical 16-byte slices that
+        // from_dat splits at a relocation target. deduplicate_buffers() must leave
+        // original blocks completely untouched so contiguous arrays stay intact.
+        let mut data = vec![0u8; 0x30];
+        // Offset 0x00: pointer to 0x10; offset 0x04: pointer to 0x20.
+        data[0x00..0x04].copy_from_slice(&0x10u32.to_be_bytes());
+        data[0x04..0x08].copy_from_slice(&0x20u32.to_be_bytes());
+        data[0x10..0x20].fill(0xAA);
+        data[0x20..0x30].fill(0xAA);
+        let orig = DatFile::from_parts(
+            data.clone(),
+            vec![crate::RootNode {
+                name: "arr".into(),
+                data_offset: 0,
+            }],
+            vec![0, 4],
+        );
+        let mut graph = BlockGraph::from_dat(&orig).unwrap();
+        assert_eq!(graph.deduplicate_buffers(), 0);
+        let rebuilt = DatFile::parse(&graph.to_bytes().unwrap()).unwrap();
+        assert_eq!(rebuilt.data, data);
     }
 }

@@ -29,11 +29,12 @@ pub use cobj::{CObj, CameraProjection};
 pub use dobj::DObj;
 pub use edit::{
     DObjSpec, EditError, ImagePalette, JObjSpec, MObjSpec, ReplaceImageResult, TObjSpec, add_dobj, add_image, add_jobj,
-    add_material, add_mobj, add_pe_desc, add_tobj, point_image_desc, replace_image, replace_images, replace_palette,
-    replace_tex_bank, set_jobj_transform, set_material_colors,
+    add_material, add_mobj, add_pe_desc, add_tobj, add_tobj_tev_desc, point_image_desc, replace_image, replace_images,
+    replace_palette, replace_tex_bank, set_dobj_mobj, set_dobj_next, set_dobj_pobj, set_jobj_dobj, set_jobj_transform,
+    set_material_colors, set_mobj_tobj, set_tobj_next,
 };
 pub use fog::FogDesc;
-pub use jobj::JObj;
+pub use jobj::{JObj, find_model_roots};
 pub use lobj::{LObj, LightData};
 pub use map_head::{MapGeneralPoints, MapHead, MapHeadError, MapModelGroup};
 pub use mobj::{MObj, Material, PEDesc};

@@ -1,38 +1,161 @@
-from enum import IntEnum
+from typing import Final
 
 __version__: str
 
-class TextureFormat(IntEnum):
-    I4 = 0
-    I8 = 1
-    IA4 = 2
-    IA8 = 3
-    RGB565 = 4
-    RGB5A3 = 5
-    RGBA8 = 6
-    CI4 = 8
-    CI8 = 9
-    CI14X2 = 10
-    CMPR = 14
+class TextureFormat:
+    I4: Final[TextureFormat]
+    I8: Final[TextureFormat]
+    IA4: Final[TextureFormat]
+    IA8: Final[TextureFormat]
+    RGB565: Final[TextureFormat]
+    RGB5A3: Final[TextureFormat]
+    RGBA8: Final[TextureFormat]
+    CI4: Final[TextureFormat]
+    CI8: Final[TextureFormat]
+    CI14X2: Final[TextureFormat]
+    CMPR: Final[TextureFormat]
+    def __new__(cls, value: int) -> TextureFormat: ...
+    @staticmethod
+    def from_int(value: int) -> TextureFormat: ...
+    def __int__(self) -> int: ...
 
-class PaletteFormat(IntEnum):
-    IA8 = 0
-    RGB565 = 1
-    RGB5A3 = 2
+class PaletteFormat:
+    IA8: Final[PaletteFormat]
+    RGB565: Final[PaletteFormat]
+    RGB5A3: Final[PaletteFormat]
+    def __new__(cls, value: int) -> PaletteFormat: ...
+    @staticmethod
+    def from_int(value: int) -> PaletteFormat: ...
+    def __int__(self) -> int: ...
 
-class Interpolation(IntEnum):
-    None_ = 0
-    Constant = 1
-    Linear = 2
-    Spline0 = 3
-    Spline = 4
-    Slope = 5
-    Key = 6
+class Interpolation:
+    None_: Final[Interpolation]
+    Constant: Final[Interpolation]
+    Linear: Final[Interpolation]
+    Spline0: Final[Interpolation]
+    Spline: Final[Interpolation]
+    Slope: Final[Interpolation]
+    Key: Final[Interpolation]
+    def __new__(cls, value: int) -> Interpolation: ...
+    @staticmethod
+    def from_int(value: int) -> Interpolation: ...
+    def __int__(self) -> int: ...
 
-class SafetyVerdictKind(IntEnum):
-    Cosmetic = 0
-    Gameplay = 1
-    NotApplicable = 2
+class SafetyVerdictKind:
+    Cosmetic: Final[SafetyVerdictKind]
+    Gameplay: Final[SafetyVerdictKind]
+    NotApplicable: Final[SafetyVerdictKind]
+    def __new__(cls, value: int) -> SafetyVerdictKind: ...
+    @staticmethod
+    def from_int(value: int) -> SafetyVerdictKind: ...
+    def __int__(self) -> int: ...
+
+class PObjType:
+    SKIN: Final[int]
+    SHAPEANIM: Final[int]
+    ENVELOPE: Final[int]
+    TYPE_MASK: Final[int]
+
+class PObjFlags:
+    CULLFRONT: Final[int]
+    CULLBACK: Final[int]
+    CULL_MASK: Final[int]
+
+class JObjFlags:
+    SKELETON: Final[int]
+    SKELETON_ROOT: Final[int]
+    ENVELOPE_MODEL: Final[int]
+    CLASSICAL_SCALE: Final[int]
+    HIDDEN: Final[int]
+    PTCL: Final[int]
+    MTX_DIRTY: Final[int]
+    LIGHTING: Final[int]
+    TEXGEN: Final[int]
+    BILLBOARD: Final[int]
+    VBILLBOARD: Final[int]
+    HBILLBOARD: Final[int]
+    RBILLBOARD: Final[int]
+    INSTANCE: Final[int]
+    PBILLBOARD: Final[int]
+    SPLINE: Final[int]
+    FLIP_IK: Final[int]
+    SPECULAR: Final[int]
+    USE_QUATERNION: Final[int]
+    NULL_OBJ: Final[int]
+    JOINT1: Final[int]
+    JOINT2: Final[int]
+    JOINT: Final[int]
+    EFFECTOR: Final[int]
+    USER_DEF_MTX: Final[int]
+    MTX_INDEP_PARENT: Final[int]
+    MTX_INDEP_SRT: Final[int]
+    ROOT_OPA: Final[int]
+    ROOT_XLU: Final[int]
+    ROOT_TEXEDGE: Final[int]
+    ROOT_MASK: Final[int]
+
+class MObjRenderFlags:
+    CONSTANT: Final[int]
+    VERTEX: Final[int]
+    DIFFUSE: Final[int]
+    SPECULAR: Final[int]
+    TEX0: Final[int]
+    TEX1: Final[int]
+    TEX2: Final[int]
+    TEX3: Final[int]
+    TEX4: Final[int]
+    TEX5: Final[int]
+    TEX6: Final[int]
+    TEX7: Final[int]
+    TEXTURES: Final[int]
+    TOON: Final[int]
+    ALPHA_COMPAT: Final[int]
+    ALPHA_MAT: Final[int]
+    ALPHA_VTX: Final[int]
+    ALPHA_BOTH: Final[int]
+    SHADOW: Final[int]
+    ZMODE_ALWAYS: Final[int]
+    NO_ZUPDATE: Final[int]
+    XLU: Final[int]
+    BLENDING: Final[int]
+
+class TObjFlags:
+    COORD_UV: Final[int]
+    COORD_REFLECTION: Final[int]
+    COORD_HILIGHT: Final[int]
+    COORD_SHADOW: Final[int]
+    COORD_TOON: Final[int]
+    COORD_GRADATION: Final[int]
+    COORD_BACKLIGHT: Final[int]
+    COORD_MASK: Final[int]
+    LIGHTMAP_DIFFUSE: Final[int]
+    LIGHTMAP_SPECULAR: Final[int]
+    LIGHTMAP_AMBIENT: Final[int]
+    LIGHTMAP_EXT: Final[int]
+    LIGHTMAP_SHADOW: Final[int]
+    COLORMAP_NONE: Final[int]
+    COLORMAP_ALPHA_MASK: Final[int]
+    COLORMAP_RGB_MASK: Final[int]
+    COLORMAP_BLEND: Final[int]
+    COLORMAP_MODULATE: Final[int]
+    COLORMAP_REPLACE: Final[int]
+    COLORMAP_PASS: Final[int]
+    COLORMAP_ADD: Final[int]
+    COLORMAP_SUB: Final[int]
+    ALPHAMAP_NONE: Final[int]
+    ALPHAMAP_ALPHA_MASK: Final[int]
+    ALPHAMAP_BLEND: Final[int]
+    ALPHAMAP_MODULATE: Final[int]
+    ALPHAMAP_REPLACE: Final[int]
+    ALPHAMAP_PASS: Final[int]
+    ALPHAMAP_ADD: Final[int]
+    ALPHAMAP_SUB: Final[int]
+    BUMP: Final[int]
+
+class WrapMode:
+    CLAMP: Final[int]
+    REPEAT: Final[int]
+    MIRROR: Final[int]
 
 class SafetyVerdict:
     @property
@@ -43,6 +166,14 @@ class SafetyVerdict:
     def reason(self) -> str | None: ...
     @property
     def path(self) -> str | None: ...
+
+class FingerprintBundle:
+    @staticmethod
+    def from_bytes(data: bytes) -> FingerprintBundle: ...
+    @property
+    def entry_count(self) -> int: ...
+    def verify_file(self, file_name: str, modded: bytes) -> SafetyVerdict: ...
+    def verify_by_roots(self, modded: bytes) -> tuple[str, SafetyVerdict] | None: ...
 
 class RootNode:
     @property
@@ -70,6 +201,8 @@ class JObj:
     @property
     def next_ptr(self) -> int | None: ...
     @property
+    def union_ptr(self) -> int | None: ...
+    @property
     def dobj_ptr(self) -> int | None: ...
     @property
     def rotation(self) -> tuple[float, float, float]: ...
@@ -81,6 +214,7 @@ class JObj:
     def inverse_bind_ptr(self) -> int | None: ...
     @property
     def robj_ptr(self) -> int | None: ...
+    def inverse_bind_matrix(self, dat: DatFile) -> list[tuple[float, float, float, float]] | None: ...
 
 class DObj:
     @property
@@ -112,6 +246,35 @@ class Material:
     @property
     def shininess(self) -> float: ...
 
+class PEDesc:
+    flags: int
+    ref0: int
+    ref1: int
+    dst_alpha: int
+    blend_mode: int
+    src_factor: int
+    dst_factor: int
+    logic_op: int
+    z_compare: int
+    alpha_compare0: int
+    alpha_op: int
+    alpha_compare1: int
+    def __init__(
+        self,
+        flags: int = 0,
+        ref0: int = 0,
+        ref1: int = 0,
+        dst_alpha: int = 0,
+        blend_mode: int = 0,
+        src_factor: int = 0,
+        dst_factor: int = 0,
+        logic_op: int = 0,
+        z_compare: int = 3,
+        alpha_compare0: int = 7,
+        alpha_op: int = 0,
+        alpha_compare1: int = 7,
+    ) -> None: ...
+
 class MObj:
     @property
     def offset(self) -> int: ...
@@ -125,6 +288,8 @@ class MObj:
     def pe_desc_ptr(self) -> int | None: ...
     @property
     def material(self) -> Material | None: ...
+    @property
+    def pe_desc(self) -> PEDesc | None: ...
 
 class ImageDesc:
     @property
@@ -134,17 +299,56 @@ class ImageDesc:
     @property
     def height(self) -> int: ...
     @property
-    def format(self) -> int: ...
+    def format(self) -> TextureFormat | int: ...
+    @property
+    def format_name(self) -> str: ...
     @property
     def mipmap(self) -> int: ...
+    @property
+    def min_lod(self) -> float: ...
+    @property
+    def max_lod(self) -> float: ...
 
 class TlutDesc:
     @property
     def data_ptr(self) -> int | None: ...
     @property
-    def format(self) -> int: ...
+    def format(self) -> PaletteFormat | int: ...
     @property
     def color_count(self) -> int: ...
+
+class TObjTevDesc:
+    color_op: int
+    alpha_op: int
+    color_bias: int
+    alpha_bias: int
+    color_scale: int
+    alpha_scale: int
+    color_clamp: int
+    alpha_clamp: int
+    color_inputs: tuple[int, int, int, int]
+    alpha_inputs: tuple[int, int, int, int]
+    konst: tuple[int, int, int, int]
+    tev0: tuple[int, int, int, int]
+    tev1: tuple[int, int, int, int]
+    active: int
+    def __init__(
+        self,
+        color_op: int = 0,
+        alpha_op: int = 0,
+        color_bias: int = 0,
+        alpha_bias: int = 0,
+        color_scale: int = 0,
+        alpha_scale: int = 0,
+        color_clamp: int = 1,
+        alpha_clamp: int = 1,
+        color_inputs: tuple[int, int, int, int] = ...,
+        alpha_inputs: tuple[int, int, int, int] = ...,
+        konst: tuple[int, int, int, int] = ...,
+        tev0: tuple[int, int, int, int] = ...,
+        tev1: tuple[int, int, int, int] = ...,
+        active: int = 0,
+    ) -> None: ...
 
 class TObj:
     @property
@@ -166,17 +370,29 @@ class TObj:
     @property
     def wrap_t(self) -> int: ...
     @property
+    def repeat_s(self) -> int: ...
+    @property
+    def repeat_t(self) -> int: ...
+    @property
     def flags(self) -> int: ...
     @property
     def blending(self) -> float: ...
+    @property
+    def mag_filter(self) -> int: ...
     @property
     def image_ptr(self) -> int | None: ...
     @property
     def tlut_ptr(self) -> int | None: ...
     @property
+    def lod_ptr(self) -> int | None: ...
+    @property
+    def tev_ptr(self) -> int | None: ...
+    @property
     def image(self) -> ImageDesc | None: ...
     @property
     def tlut(self) -> TlutDesc | None: ...
+    @property
+    def tev_desc(self) -> TObjTevDesc | None: ...
 
 class EnvelopeWeight:
     @property
@@ -215,17 +431,32 @@ class DecodedMesh:
     @property
     def tex_coords_0(self) -> list[tuple[float, float]]: ...
     @property
+    def tex_coords_1(self) -> list[tuple[float, float]]: ...
+    @property
+    def tex_coord_mask(self) -> int: ...
+    @property
     def colors_0(self) -> list[tuple[float, float, float, float]]: ...
+    @property
+    def has_color0(self) -> bool: ...
+    @property
+    def colors_1(self) -> list[tuple[float, float, float, float]]: ...
+    @property
+    def has_color1(self) -> bool: ...
     @property
     def pn_mtx_indices(self) -> list[int]: ...
     @property
+    def envelope_indices(self) -> list[int]: ...
+    @property
     def triangles(self) -> list[tuple[int, int, int]]: ...
+    def tex_coords(self, set_index: int) -> list[tuple[float, float]]: ...
 
 class MeshVertex:
     position: tuple[float, float, float]
     normal: tuple[float, float, float] | None
     tex0: tuple[float, float] | None
+    tex1: tuple[float, float] | None
     color0: tuple[int, int, int, int] | None
+    color1: tuple[int, int, int, int] | None
     envelope_index: int
     def __init__(
         self,
@@ -234,6 +465,9 @@ class MeshVertex:
         tex0: tuple[float, float] | None = None,
         color0: tuple[int, int, int, int] | None = None,
         envelope_index: int = 0,
+        tex1: tuple[float, float] | None = None,
+        color1: tuple[int, int, int, int] | None = None,
+        tex_coords: dict[int, tuple[float, float]] | None = None,
     ) -> None: ...
 
 class CObj:
@@ -342,6 +576,86 @@ class FObj:
     def packed_data_ptr(self) -> int | None: ...
     def decode_keyframes(self, dat: DatFile) -> list[Keyframe]: ...
 
+class AnimJoint:
+    @property
+    def offset(self) -> int: ...
+    @property
+    def child_ptr(self) -> int | None: ...
+    @property
+    def next_ptr(self) -> int | None: ...
+    @property
+    def aobj_ptr(self) -> int | None: ...
+    @property
+    def robj_anim_ptr(self) -> int | None: ...
+    @property
+    def flags(self) -> int: ...
+
+class MatAnimJoint:
+    @property
+    def offset(self) -> int: ...
+    @property
+    def child_ptr(self) -> int | None: ...
+    @property
+    def next_ptr(self) -> int | None: ...
+    @property
+    def mat_anim_ptr(self) -> int | None: ...
+
+class MatAnim:
+    @property
+    def offset(self) -> int: ...
+    @property
+    def next_ptr(self) -> int | None: ...
+    @property
+    def aobj_ptr(self) -> int | None: ...
+    @property
+    def tex_anim_ptr(self) -> int | None: ...
+    @property
+    def render_anim_ptr(self) -> int | None: ...
+
+class TexAnim:
+    @property
+    def offset(self) -> int: ...
+    @property
+    def next_ptr(self) -> int | None: ...
+    @property
+    def texture_map_id(self) -> int: ...
+    @property
+    def aobj_ptr(self) -> int | None: ...
+    @property
+    def image_table_ptr(self) -> int | None: ...
+    @property
+    def tlut_table_ptr(self) -> int | None: ...
+    @property
+    def image_count(self) -> int: ...
+    @property
+    def tlut_count(self) -> int: ...
+
+class ShapeAnimJoint:
+    @property
+    def offset(self) -> int: ...
+    @property
+    def child_ptr(self) -> int | None: ...
+    @property
+    def next_ptr(self) -> int | None: ...
+    @property
+    def shape_anim_dobj_ptr(self) -> int | None: ...
+
+class ShapeAnimDObj:
+    @property
+    def offset(self) -> int: ...
+    @property
+    def next_ptr(self) -> int | None: ...
+    @property
+    def shape_anim_ptr(self) -> int | None: ...
+
+class ShapeAnim:
+    @property
+    def offset(self) -> int: ...
+    @property
+    def next_ptr(self) -> int | None: ...
+    @property
+    def aobj_ptr(self) -> int | None: ...
+
 class FigaTrack:
     @property
     def node_index(self) -> int: ...
@@ -403,11 +717,14 @@ class DatFile:
     @property
     def extern_roots(self) -> list[RootNode]: ...
     def root(self, name: str) -> RootNode | None: ...
+    def model_roots(self) -> list[RootNode]: ...
     def read_bytes(self, offset: int, length: int) -> bytes: ...
     def parse_jobj(self, offset: int) -> JObj: ...
     def parse_dobj(self, offset: int) -> DObj: ...
     def parse_mobj(self, offset: int) -> MObj: ...
+    def parse_pe_desc(self, offset: int) -> PEDesc: ...
     def parse_tobj(self, offset: int) -> TObj: ...
+    def parse_tobj_tev_desc(self, offset: int) -> TObjTevDesc: ...
     def parse_pobj(self, offset: int) -> PObj: ...
     def parse_cobj(self, offset: int) -> CObj: ...
     def parse_lobj(self, offset: int) -> LObj: ...
@@ -415,10 +732,17 @@ class DatFile:
     def parse_scene(self, offset: int) -> SceneDesc: ...
     def parse_aobj(self, offset: int) -> AObj: ...
     def parse_fobj(self, offset: int) -> FObj: ...
+    def parse_anim_joint(self, offset: int) -> AnimJoint: ...
+    def parse_mat_anim_joint(self, offset: int) -> MatAnimJoint: ...
+    def parse_mat_anim(self, offset: int) -> MatAnim: ...
+    def parse_tex_anim(self, offset: int) -> TexAnim: ...
+    def parse_shape_anim_joint(self, offset: int) -> ShapeAnimJoint: ...
+    def parse_shape_anim_dobj(self, offset: int) -> ShapeAnimDObj: ...
+    def parse_shape_anim(self, offset: int) -> ShapeAnim: ...
     def parse_figa_tree(self, offset: int) -> FigaTree: ...
     def map_head_jobj_offsets(self) -> list[int]: ...
     def decode_image(self, image: ImageDesc, tlut: TlutDesc | None = None) -> bytes: ...
-    def decode_pobj_mesh(self, pobj: PObj) -> DecodedMesh: ...
+    def decode_pobj_mesh(self, pobj: PObj, keep_degenerate: bool = False) -> DecodedMesh: ...
     def to_block_graph(self) -> BlockGraph: ...
 
 class BlockGraph:
@@ -436,18 +760,45 @@ class BlockGraph:
     def add_block(self, data: bytes, align: int = 4) -> int: ...
     def set_root(self, name: str, block_id: int, offset: int = 0) -> None: ...
     def set_reloc(self, block_id: int, offset: int, target_block: int, target_offset: int = 0) -> None: ...
+    def clear_reloc(self, block_id: int, offset: int) -> bool: ...
+    def set_pin_to_prev(self, block_id: int, pinned: bool) -> None: ...
     def gc_unreachable(self) -> int: ...
     def deduplicate_buffers(self) -> int: ...
+    def point_image_desc(
+        self,
+        image_desc_offset: int,
+        width: int,
+        height: int,
+        format: TextureFormat | int,
+        texel_block: int,
+    ) -> None: ...
     def replace_image(
         self,
         image_desc_offset: int,
         rgba: bytes,
         width: int,
         height: int,
-        format: TextureFormat,
+        format: TextureFormat | int,
         tlut_desc_offset: int | None = None,
-        palette_format: PaletteFormat | None = None,
+        palette_format: PaletteFormat | int | None = None,
     ) -> int: ...
+    def replace_images(
+        self,
+        image_desc_offsets: list[int],
+        rgba: bytes,
+        width: int,
+        height: int,
+        format: TextureFormat | int,
+        tlut_desc_offset: int | None = None,
+        palette_format: PaletteFormat | int | None = None,
+    ) -> int: ...
+    def replace_palette(
+        self,
+        tlut_desc_offset: int,
+        colors: list[tuple[int, int, int, int]],
+        format: PaletteFormat | int,
+    ) -> int: ...
+    def replace_tex_bank(self, tex_bank_offset: int, bank: TexGraphicBank) -> int: ...
     def set_jobj_transform(
         self,
         jobj_offset: int,
@@ -455,15 +806,23 @@ class BlockGraph:
         scale: tuple[float, float, float],
         translation: tuple[float, float, float],
     ) -> None: ...
+    def set_jobj_dobj(self, jobj_offset: int, dobj_block: int | None) -> None: ...
+    def set_dobj_next(self, dobj_offset: int, next_block: int | None) -> None: ...
+    def set_dobj_mobj(self, dobj_offset: int, mobj_block: int | None) -> None: ...
+    def set_dobj_pobj(self, dobj_offset: int, pobj_block: int | None) -> None: ...
+    def set_mobj_tobj(self, mobj_offset: int, tobj_block: int | None) -> None: ...
+    def set_tobj_next(self, tobj_offset: int, next_block: int | None) -> None: ...
     def set_material_colors(self, material_offset: int, material: Material) -> None: ...
     def add_material(self, material: Material) -> int: ...
+    def add_pe_desc(self, pe: PEDesc) -> int: ...
+    def add_tobj_tev_desc(self, tev: TObjTevDesc) -> int: ...
     def add_image(
         self,
         rgba: bytes,
         width: int,
         height: int,
-        format: TextureFormat,
-        palette_format: PaletteFormat | None = None,
+        format: TextureFormat | int,
+        palette_format: PaletteFormat | int | None = None,
     ) -> tuple[int, int | None]: ...
     def add_tobj(
         self,
@@ -476,6 +835,14 @@ class BlockGraph:
         image_block: int | None = None,
         tlut_block: int | None = None,
         next_block: int | None = None,
+        rotation: tuple[float, float, float] = ...,
+        scale: tuple[float, float, float] = ...,
+        translation: tuple[float, float, float] = ...,
+        repeat_s: int = 1,
+        repeat_t: int = 1,
+        mag_filter: int = 1,
+        lod_block: int | None = None,
+        tev_block: int | None = None,
     ) -> int: ...
     def add_mobj(
         self,
@@ -503,6 +870,15 @@ class BlockGraph:
         robj_block: int | None = None,
     ) -> int: ...
     def build_pobj(
+        self,
+        vertices: list[MeshVertex],
+        triangles: list[tuple[int, int, int]],
+        envelopes: list[list[tuple[int, float]]] | None = None,
+        bind_joint: int | None = None,
+        cull_flags: int = 0x8000,
+        next_pobj: int | None = None,
+    ) -> int: ...
+    def build_pobj_chain(
         self,
         vertices: list[MeshVertex],
         triangles: list[tuple[int, int, int]],

@@ -131,6 +131,24 @@ impl JObj {
     }
 }
 
+/// Discovers top-level model `JObj` public roots in `dat`, filtering out animation
+/// roots (`*_anim_joint`, `*_matanim_joint`, `*_shapeanim_joint`) and verifying that
+/// each returned offset parses cleanly as a [`JObj`].
+#[must_use]
+pub fn find_model_roots(dat: &DatFile) -> Vec<(String, u32)> {
+    dat.roots
+        .iter()
+        .filter(|r| {
+            r.name.ends_with("_joint")
+                && !r.name.ends_with("_anim_joint")
+                && !r.name.ends_with("_matanim_joint")
+                && !r.name.ends_with("_shapeanim_joint")
+        })
+        .filter(|r| JObj::parse(dat, r.data_offset).is_ok())
+        .map(|r| (r.name.clone(), r.data_offset))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

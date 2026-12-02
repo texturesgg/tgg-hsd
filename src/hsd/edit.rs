@@ -423,6 +423,10 @@ pub struct TObjSpec {
     pub image: Option<BlockId>,
     /// Optional `HSD_TlutDesc` block (`+0x50`).
     pub tlut: Option<BlockId>,
+    /// Optional `HSD_TexLODDesc` block (`+0x54`).
+    pub lod_desc: Option<BlockId>,
+    /// Optional `HSD_TObjTevDesc` block (`+0x58`).
+    pub tev_desc: Option<BlockId>,
 }
 
 impl Default for TObjSpec {
@@ -443,6 +447,8 @@ impl Default for TObjSpec {
             mag_filter: 1, // GX_LINEAR
             image: None,
             tlut: None,
+            lod_desc: None,
+            tev_desc: None,
         }
     }
 }
@@ -541,6 +547,77 @@ pub fn add_pe_desc(graph: &mut BlockGraph, pe: &crate::hsd::PEDesc) -> BlockId {
     graph.add_block(bytes)
 }
 
+/// Appends a new `HSD_TObjTevDesc` (`0x20` bytes) block to `graph`.
+pub fn add_tobj_tev_desc(graph: &mut BlockGraph, tev: &crate::hsd::TObjTevDesc) -> BlockId {
+    let mut bytes = Vec::with_capacity(0x20);
+    bytes.push(tev.color_op);
+    bytes.push(tev.alpha_op);
+    bytes.push(tev.color_bias);
+    bytes.push(tev.alpha_bias);
+    bytes.push(tev.color_scale);
+    bytes.push(tev.alpha_scale);
+    bytes.push(tev.color_clamp);
+    bytes.push(tev.alpha_clamp);
+    bytes.extend_from_slice(&tev.color_inputs);
+    bytes.extend_from_slice(&tev.alpha_inputs);
+    bytes.extend_from_slice(&tev.konst);
+    bytes.extend_from_slice(&tev.tev0);
+    bytes.extend_from_slice(&tev.tev1);
+    bytes.extend_from_slice(&tev.active.to_be_bytes());
+    graph.add_block(bytes)
+}
+
+fn patch_descriptor_pointer(
+    graph: &mut BlockGraph,
+    descriptor: &'static str,
+    descriptor_offset: u32,
+    descriptor_size: usize,
+    field_offset: u32,
+    target: Option<BlockId>,
+) -> Result<(), EditError> {
+    let (block, off) = validate_descriptor(graph, descriptor, descriptor_offset, descriptor_size)?;
+    let blk = graph.block_mut(block).expect("validated block");
+    let site = off + field_offset;
+    if let Some(target_block) = target {
+        blk.set_reloc(site, target_block, 0);
+    } else {
+        blk.clear_reloc(site);
+        let s = site as usize;
+        blk.bytes[s..s + 4].fill(0);
+    }
+    Ok(())
+}
+
+/// Sets or clears a `JObj`'s `DObj` pointer (`+0x10`) on `graph`.
+pub fn set_jobj_dobj(graph: &mut BlockGraph, jobj_offset: u32, dobj: Option<BlockId>) -> Result<(), EditError> {
+    patch_descriptor_pointer(graph, "JObj", jobj_offset, 0x40, 0x10, dobj)
+}
+
+/// Sets or clears a `DObj`'s `next` pointer (`+0x04`) on `graph`.
+pub fn set_dobj_next(graph: &mut BlockGraph, dobj_offset: u32, next: Option<BlockId>) -> Result<(), EditError> {
+    patch_descriptor_pointer(graph, "DObj", dobj_offset, 0x10, 0x04, next)
+}
+
+/// Sets or clears a `DObj`'s `MObj` pointer (`+0x08`) on `graph`.
+pub fn set_dobj_mobj(graph: &mut BlockGraph, dobj_offset: u32, mobj: Option<BlockId>) -> Result<(), EditError> {
+    patch_descriptor_pointer(graph, "DObj", dobj_offset, 0x10, 0x08, mobj)
+}
+
+/// Sets or clears a `DObj`'s `PObj` pointer (`+0x0C`) on `graph`.
+pub fn set_dobj_pobj(graph: &mut BlockGraph, dobj_offset: u32, pobj: Option<BlockId>) -> Result<(), EditError> {
+    patch_descriptor_pointer(graph, "DObj", dobj_offset, 0x10, 0x0C, pobj)
+}
+
+/// Sets or clears an `MObj`'s `TObj` pointer (`+0x08`) on `graph`.
+pub fn set_mobj_tobj(graph: &mut BlockGraph, mobj_offset: u32, tobj: Option<BlockId>) -> Result<(), EditError> {
+    patch_descriptor_pointer(graph, "MObj", mobj_offset, 0x18, 0x08, tobj)
+}
+
+/// Sets or clears a `TObj`'s `next` pointer (`+0x04`) on `graph`.
+pub fn set_tobj_next(graph: &mut BlockGraph, tobj_offset: u32, next: Option<BlockId>) -> Result<(), EditError> {
+    patch_descriptor_pointer(graph, "TObj", tobj_offset, 0x5C, 0x04, next)
+}
+
 /// Appends a new `HSD_ImageDesc` (`0x18` bytes) plus its 32-byte-aligned GX texel buffer
 /// (and optional `HSD_TlutDesc` + palette block for paletted formats) to `graph`.
 ///
@@ -615,6 +692,12 @@ pub fn add_tobj(graph: &mut BlockGraph, spec: &TObjSpec) -> BlockId {
     }
     if let Some(tl) = spec.tlut {
         blk.set_reloc(0x50, tl, 0);
+    }
+    if let Some(lod) = spec.lod_desc {
+        blk.set_reloc(0x54, lod, 0);
+    }
+    if let Some(tev) = spec.tev_desc {
+        blk.set_reloc(0x58, tev, 0);
     }
     id
 }
@@ -900,5 +983,15 @@ mod tests {
         let parsed_img = parsed_tobj.image.unwrap();
         assert_eq!((parsed_img.width, parsed_img.height), (4, 4));
         assert_eq!(decode_image(&dat, &parsed_img, None).unwrap(), rgba);
+
+        // Typed pointer mutators can clear and rebind descriptor pointers without raw offsets.
+        let mut edit = BlockGraph::from_dat(&dat).unwrap();
+        let j_off = dat.roots[0].data_offset;
+        set_jobj_dobj(&mut edit, j_off, None).unwrap();
+        let cleared = DatFile::parse(&edit.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            JObj::parse(&cleared, cleared.roots[0].data_offset).unwrap().dobj_ptr,
+            None
+        );
     }
 }

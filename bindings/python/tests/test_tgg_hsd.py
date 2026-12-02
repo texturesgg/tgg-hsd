@@ -3,31 +3,94 @@ import pytest
 import tgg_hsd
 
 
+def test_enum_conversion_and_flags():
+    assert tgg_hsd.TextureFormat(14) == tgg_hsd.TextureFormat.CMPR
+    assert tgg_hsd.TextureFormat.from_int(6) == tgg_hsd.TextureFormat.RGBA8
+    assert int(tgg_hsd.TextureFormat.CMPR) == 14
+    assert tgg_hsd.PaletteFormat(2) == tgg_hsd.PaletteFormat.RGB5A3
+    assert tgg_hsd.Interpolation(2) == tgg_hsd.Interpolation.Linear
+    assert tgg_hsd.SafetyVerdictKind(0) == tgg_hsd.SafetyVerdictKind.Cosmetic
+
+    with pytest.raises(ValueError):
+        tgg_hsd.TextureFormat(99)
+
+    assert tgg_hsd.PObjType.ENVELOPE == 0x2000
+    assert tgg_hsd.PObjFlags.CULLBACK == 0x8000
+    assert tgg_hsd.JObjFlags.HIDDEN == (1 << 4)
+    assert tgg_hsd.MObjRenderFlags.XLU == (1 << 30)
+    assert tgg_hsd.TObjFlags.COLORMAP_MODULATE == (4 << 16)
+    assert tgg_hsd.WrapMode.REPEAT == 1
+
+
 def test_author_model_roundtrip_and_safety():
     g = tgg_hsd.BlockGraph()
 
-    # Build a 4x4 RGBA8 texture, material, TObj, MObj, enveloped PObj, DObj, and 2-joint JObj tree.
+    # Build a 4x4 RGBA8 texture, PEDesc, TObjTevDesc, TObj, MObj, enveloped PObj, DObj, and 2-joint JObj tree.
     rgba = bytes([255, 128, 64, 255] * (4 * 4))
     img_blk, tlut_blk = g.add_image(rgba, 4, 4, tgg_hsd.TextureFormat.RGBA8)
     assert tlut_blk is None
 
-    tobj_blk = g.add_tobj(0, 4, 1, 1, 0x0004_0000, 1.0, image_block=img_blk)
+    tev_blk = g.add_tobj_tev_desc(tgg_hsd.TObjTevDesc(konst=(255, 128, 64, 255), active=0xC000_000F))
+    tobj_blk = g.add_tobj(
+        0,
+        4,
+        tgg_hsd.WrapMode.REPEAT,
+        tgg_hsd.WrapMode.MIRROR,
+        tgg_hsd.TObjFlags.COLORMAP_MODULATE,
+        1.0,
+        image_block=img_blk,
+        scale=(2.0, 2.0, 1.0),
+        repeat_s=2,
+        repeat_t=3,
+        tev_block=tev_blk,
+    )
     mat = tgg_hsd.Material(diffuse=(255, 255, 255, 255), alpha=1.0, shininess=32.0)
     mat_blk = g.add_material(mat)
-    mobj_blk = g.add_mobj(0x0000_0014, tobj_block=tobj_blk, material_block=mat_blk)
+    pe_blk = g.add_pe_desc(tgg_hsd.PEDesc(flags=0x03, ref0=128, blend_mode=1))
+    mobj_blk = g.add_mobj(
+        tgg_hsd.MObjRenderFlags.DIFFUSE | tgg_hsd.MObjRenderFlags.TEX0,
+        tobj_block=tobj_blk,
+        material_block=mat_blk,
+        pe_desc_block=pe_blk,
+    )
 
     child_jobj = g.add_jobj(0, translation=(0.0, 5.0, 0.0))
     root_jobj = g.add_jobj(0, child_block=child_jobj)
 
     verts = [
-        tgg_hsd.MeshVertex((0.0, 0.0, 0.0), normal=(0.0, 0.0, 1.0), tex0=(0.0, 0.0), envelope_index=0),
-        tgg_hsd.MeshVertex((1.0, 0.0, 0.0), normal=(0.0, 0.0, 1.0), tex0=(1.0, 0.0), envelope_index=0),
-        tgg_hsd.MeshVertex((0.0, 1.0, 0.0), normal=(0.0, 0.0, 1.0), tex0=(0.0, 1.0), envelope_index=1),
+        tgg_hsd.MeshVertex(
+            (0.0, 0.0, 0.0),
+            normal=(0.0, 0.0, 1.0),
+            tex0=(0.0, 0.0),
+            tex1=(0.25, 0.25),
+            color0=(255, 0, 0, 255),
+            color1=(0, 255, 0, 255),
+            envelope_index=0,
+        ),
+        tgg_hsd.MeshVertex(
+            (1.0, 0.0, 0.0),
+            normal=(0.0, 0.0, 1.0),
+            tex0=(1.0, 0.0),
+            tex1=(0.75, 0.25),
+            color0=(255, 255, 255, 255),
+            color1=(0, 0, 255, 255),
+            envelope_index=0,
+        ),
+        tgg_hsd.MeshVertex(
+            (0.0, 1.0, 0.0),
+            normal=(0.0, 0.0, 1.0),
+            tex0=(0.0, 1.0),
+            tex1=(0.25, 0.75),
+            color0=(0, 0, 255, 255),
+            color1=(255, 255, 0, 255),
+            envelope_index=1,
+        ),
     ]
     pobj_blk = g.build_pobj(
         verts,
         [(0, 1, 2)],
         envelopes=[[(root_jobj, 1.0)], [(root_jobj, 0.5), (child_jobj, 0.5)]],
+        cull_flags=tgg_hsd.PObjFlags.CULLBACK,
     )
     dobj_blk = g.add_dobj(mobj_block=mobj_blk, pobj_block=pobj_blk)
     g.set_reloc(root_jobj, 0x10, dobj_blk, 0)
@@ -35,22 +98,32 @@ def test_author_model_roundtrip_and_safety():
 
     raw = g.to_bytes()
     dat = tgg_hsd.DatFile.parse(raw)
+    assert [r.name for r in dat.model_roots()] == ["TestModel_joint"]
     root = dat.root("TestModel_joint")
     assert root is not None
 
     jobj = dat.parse_jobj(root.data_offset)
     assert jobj.dobj_ptr is not None
+    assert jobj.inverse_bind_matrix(dat) is None
     dobj = dat.parse_dobj(jobj.dobj_ptr)
     assert dobj.mobj_ptr is not None and dobj.pobj_ptr is not None
 
     mobj = dat.parse_mobj(dobj.mobj_ptr)
     assert mobj.tobj_ptr is not None
+    assert mobj.pe_desc is not None and mobj.pe_desc.ref0 == 128
     tobj = dat.parse_tobj(mobj.tobj_ptr)
+    assert tobj.scale == (2.0, 2.0, 1.0)
+    assert (tobj.repeat_s, tobj.repeat_t) == (2, 3)
+    assert tobj.tev_desc is not None and tobj.tev_desc.konst == (255, 128, 64, 255)
     assert tobj.image is not None
+    assert tobj.image.format == tgg_hsd.TextureFormat.RGBA8
+    assert tobj.image.format == 6
+    assert tobj.image.format_name == "RGBA8"
     decoded_rgba = dat.decode_image(tobj.image, tobj.tlut)
     assert decoded_rgba == rgba
 
     pobj = dat.parse_pobj(dobj.pobj_ptr)
+    assert pobj.pobj_type == tgg_hsd.PObjType.ENVELOPE
     envs = pobj.envelopes(dat)
     assert len(envs) == 2
     assert len(envs[1].weights) == 2
@@ -59,18 +132,30 @@ def test_author_model_roundtrip_and_safety():
     assert len(mesh.positions) == 3
     assert mesh.triangles == [(0, 1, 2)]
     assert mesh.pn_mtx_indices == [0, 0, 3]
+    assert mesh.envelope_indices == [0, 0, 1]
+    assert mesh.tex_coord_mask == 0b11
+    assert mesh.tex_coords_1[0] == (0.25, 0.25)
+    assert mesh.tex_coords(1)[1] == (0.75, 0.25)
+    assert mesh.has_color0 and mesh.has_color1
+    assert mesh.colors_1[0] == (0.0, 1.0, 0.0, 1.0)
 
-    # Replace image with CI4 + RGB565 palette and check MEP-1 cosmetic safety.
+    # Passing ImageDesc.format (or raw int) directly into replace_image works without workarounds.
     g2 = dat.to_block_graph()
     assert tobj.image_ptr is not None
     new_rgba = bytes([0, 255, 0, 255] * (4 * 4))
-    g2.replace_image(tobj.image_ptr, new_rgba, 4, 4, tgg_hsd.TextureFormat.RGBA8)
+    g2.replace_image(tobj.image_ptr, new_rgba, 4, 4, tobj.image.format)
     g2.gc_unreachable()
     modded = g2.to_bytes()
 
     verdict = tgg_hsd.check_costume(raw, modded)
     assert verdict.is_cosmetic
     assert verdict.kind == tgg_hsd.SafetyVerdictKind.Cosmetic
+
+    # Typed pointer mutators can clear DObj cleanly without raw offsets.
+    g_clear = dat.to_block_graph()
+    g_clear.set_jobj_dobj(root.data_offset, None)
+    cleared_dat = tgg_hsd.DatFile.parse(g_clear.to_bytes())
+    assert cleared_dat.parse_jobj(cleared_dat.roots[0].data_offset).dobj_ptr is None
 
     # Moving a bone must fail MEP-1 as Gameplay.
     g3 = dat.to_block_graph()
@@ -80,6 +165,51 @@ def test_author_model_roundtrip_and_safety():
     assert not bad_verdict.is_cosmetic
     assert bad_verdict.kind == tgg_hsd.SafetyVerdictKind.Gameplay
     assert bad_verdict.reason is not None
+
+
+def test_build_pobj_chain_and_skin_bind_joint():
+    g = tgg_hsd.BlockGraph()
+    joints = [g.add_jobj(0) for _ in range(14)]
+    envs = [[(j, 1.0)] for j in joints]
+    verts = []
+    tris = []
+    for i in range(14):
+        base = len(verts)
+        verts.append(tgg_hsd.MeshVertex((float(i), 0.0, 0.0), envelope_index=i))
+        verts.append(tgg_hsd.MeshVertex((float(i) + 1.0, 0.0, 0.0), envelope_index=i))
+        verts.append(tgg_hsd.MeshVertex((float(i), 1.0, 0.0), envelope_index=i))
+        tris.append((base, base + 1, base + 2))
+    head_pobj = g.build_pobj_chain(verts, tris, envelopes=envs)
+    g.set_root("Chain_pobj", head_pobj)
+
+    skin_pobj = g.build_pobj(
+        [
+            tgg_hsd.MeshVertex((0.0, 0.0, 0.0)),
+            tgg_hsd.MeshVertex((1.0, 0.0, 0.0)),
+            tgg_hsd.MeshVertex((0.0, 1.0, 0.0)),
+        ],
+        [(0, 1, 2)],
+        bind_joint=joints[0],
+    )
+    g.set_root("Skin_pobj", skin_pobj)
+
+    dat = tgg_hsd.DatFile.parse(g.to_bytes())
+    cur = dat.root("Chain_pobj").data_offset
+    count = 0
+    total_tris = 0
+    while cur is not None:
+        p = dat.parse_pobj(cur)
+        assert 1 <= len(p.envelopes(dat)) <= 10
+        total_tris += len(dat.decode_pobj_mesh(p).triangles)
+        count += 1
+        cur = p.next_ptr
+    assert count == 2
+    assert total_tris == 14
+
+    skin = dat.parse_pobj(dat.root("Skin_pobj").data_offset)
+    assert skin.pobj_type == tgg_hsd.PObjType.SKIN
+    skin_mesh = dat.decode_pobj_mesh(skin)
+    assert skin_mesh.pn_mtx_indices == [3, 3, 3]
 
 
 def test_fobj_figatree_and_aj_bank():

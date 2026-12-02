@@ -1,27 +1,34 @@
 //! Python bindings for [`tgg_hsd`] built with PyO3 (`abi3-py311`).
 
+use std::collections::HashMap;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use tgg_hsd::gx::display_list::decode_display_list;
-use tgg_hsd::gx::encode::{EnvelopeSpec, MeshInput, MeshVertex, PObjBuildOptions, build_pobj};
+use tgg_hsd::gx::encode::{EnvelopeSpec, MeshInput, MeshVertex, PObjBuildOptions, build_pobj, build_pobj_chain};
 use tgg_hsd::gx::texture::decode_image as rust_decode_image;
 use tgg_hsd::gx::vertex::decode_primitives;
 use tgg_hsd::hsd::anim::{
-    AObj, FObj, FigaTrackInput, FigaTree, FighterAjBank, Interpolation, Keyframe, add_figa_tree,
-    decode_keyframes as rust_decode_keyframes, encode_keyframes as rust_encode_keyframes,
-    evaluate_track as rust_evaluate_track,
+    AObj, AnimJoint, FObj, FigaTrackInput, FigaTree, FighterAjBank, Interpolation, Keyframe, MatAnim, MatAnimJoint,
+    ShapeAnim, ShapeAnimDObj, ShapeAnimJoint, TexAnim, add_figa_tree, decode_keyframes as rust_decode_keyframes,
+    encode_keyframes as rust_encode_keyframes, evaluate_track as rust_evaluate_track,
 };
 use tgg_hsd::hsd::edit::{
     DObjSpec, ImagePalette, JObjSpec, MObjSpec, TObjSpec, add_dobj, add_image, add_jobj, add_material, add_mobj,
-    add_tobj, replace_image as rust_replace_image, set_jobj_transform, set_material_colors,
+    add_pe_desc, add_tobj, add_tobj_tev_desc, point_image_desc as rust_point_image_desc,
+    replace_image as rust_replace_image, replace_images as rust_replace_images,
+    replace_palette as rust_replace_palette, replace_tex_bank as rust_replace_tex_bank, set_dobj_mobj, set_dobj_next,
+    set_dobj_pobj, set_jobj_dobj, set_jobj_transform, set_material_colors, set_mobj_tobj, set_tobj_next,
 };
 use tgg_hsd::hsd::{
-    CObj, CameraProjection, DObj, FogDesc, ImageDesc, JObj, LObj, MObj, MapHead, Material, PObj, SceneDesc, TObj,
-    TexGraphicBank, TlutDesc,
+    CObj, CameraProjection, DObj, FogDesc, ImageDesc, JObj, LObj, MObj, MapHead, Material, PEDesc, PObj, SceneDesc,
+    TObj, TObjTevDesc, TexGraphicBank, TlutDesc, find_model_roots,
 };
-use tgg_hsd::safety::{SafetyVerdict, check_archive as rust_check_archive, check_costume as rust_check_costume};
+use tgg_hsd::safety::{
+    FingerprintBundle, SafetyVerdict, check_archive as rust_check_archive, check_costume as rust_check_costume,
+};
 use tgg_hsd::{BlockGraph, BlockId, DatFile};
 
 fn to_py_err<E: std::fmt::Display>(err: E) -> PyErr {
@@ -57,6 +64,55 @@ pub enum PyTextureFormat {
     CMPR = 14,
 }
 
+impl PyTextureFormat {
+    fn try_from_u32(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::I4),
+            1 => Some(Self::I8),
+            2 => Some(Self::IA4),
+            3 => Some(Self::IA8),
+            4 => Some(Self::RGB565),
+            5 => Some(Self::RGB5A3),
+            6 => Some(Self::RGBA8),
+            8 => Some(Self::CI4),
+            9 => Some(Self::CI8),
+            10 => Some(Self::CI14X2),
+            14 => Some(Self::CMPR),
+            _ => None,
+        }
+    }
+}
+
+#[pymethods]
+impl PyTextureFormat {
+    /// Converts a raw `GXTexFmt` integer into a [`PyTextureFormat`].
+    #[new]
+    fn new(value: u32) -> PyResult<Self> {
+        Self::from_int(value)
+    }
+
+    /// Converts a raw `GXTexFmt` integer into a [`PyTextureFormat`].
+    #[staticmethod]
+    fn from_int(value: u32) -> PyResult<Self> {
+        Self::try_from_u32(value).ok_or_else(|| PyValueError::new_err(format!("unknown GX texture format: {value}")))
+    }
+}
+
+#[derive(FromPyObject)]
+enum TextureFormatArg {
+    Enum(PyTextureFormat),
+    Int(u32),
+}
+
+impl TextureFormatArg {
+    fn resolve(self) -> PyResult<tgg_hsd::gx::TextureFormat> {
+        match self {
+            Self::Enum(e) => Ok(e.into()),
+            Self::Int(v) => PyTextureFormat::from_int(v).map(Into::into),
+        }
+    }
+}
+
 impl From<PyTextureFormat> for tgg_hsd::gx::TextureFormat {
     fn from(value: PyTextureFormat) -> Self {
         match value {
@@ -88,6 +144,47 @@ pub enum PyPaletteFormat {
     RGB5A3 = 2,
 }
 
+impl PyPaletteFormat {
+    fn try_from_u32(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::IA8),
+            1 => Some(Self::RGB565),
+            2 => Some(Self::RGB5A3),
+            _ => None,
+        }
+    }
+}
+
+#[pymethods]
+impl PyPaletteFormat {
+    /// Converts a raw `GXTlutFmt` integer into a [`PyPaletteFormat`].
+    #[new]
+    fn new(value: u32) -> PyResult<Self> {
+        Self::from_int(value)
+    }
+
+    /// Converts a raw `GXTlutFmt` integer into a [`PyPaletteFormat`].
+    #[staticmethod]
+    fn from_int(value: u32) -> PyResult<Self> {
+        Self::try_from_u32(value).ok_or_else(|| PyValueError::new_err(format!("unknown GX palette format: {value}")))
+    }
+}
+
+#[derive(FromPyObject)]
+enum PaletteFormatArg {
+    Enum(PyPaletteFormat),
+    Int(u32),
+}
+
+impl PaletteFormatArg {
+    fn resolve(self) -> PyResult<tgg_hsd::gx::PaletteFormat> {
+        match self {
+            Self::Enum(e) => Ok(e.into()),
+            Self::Int(v) => PyPaletteFormat::from_int(v).map(Into::into),
+        }
+    }
+}
+
 impl From<PyPaletteFormat> for tgg_hsd::gx::PaletteFormat {
     fn from(value: PyPaletteFormat) -> Self {
         match value {
@@ -116,6 +213,30 @@ pub enum PyInterpolation {
     Slope = 5,
     /// Single constant keyframe (`6`).
     Key = 6,
+}
+
+#[pymethods]
+impl PyInterpolation {
+    /// Converts a raw `HSD_A_OP_*` opcode integer into a [`PyInterpolation`].
+    #[new]
+    fn new(value: u32) -> PyResult<Self> {
+        Self::from_int(value)
+    }
+
+    /// Converts a raw `HSD_A_OP_*` opcode integer into a [`PyInterpolation`].
+    #[staticmethod]
+    fn from_int(value: u32) -> PyResult<Self> {
+        match value {
+            0 => Ok(Self::None),
+            1 => Ok(Self::Constant),
+            2 => Ok(Self::Linear),
+            3 => Ok(Self::Spline0),
+            4 => Ok(Self::Spline),
+            5 => Ok(Self::Slope),
+            6 => Ok(Self::Key),
+            _ => Err(PyValueError::new_err(format!("unknown interpolation opcode: {value}"))),
+        }
+    }
 }
 
 impl From<PyInterpolation> for Interpolation {
@@ -156,6 +277,26 @@ pub enum PySafetyVerdictKind {
     Gameplay = 1,
     /// Archive is not applicable to this check tier.
     NotApplicable = 2,
+}
+
+#[pymethods]
+impl PySafetyVerdictKind {
+    /// Converts an integer code into a [`PySafetyVerdictKind`].
+    #[new]
+    fn new(value: u32) -> PyResult<Self> {
+        Self::from_int(value)
+    }
+
+    /// Converts an integer code into a [`PySafetyVerdictKind`].
+    #[staticmethod]
+    fn from_int(value: u32) -> PyResult<Self> {
+        match value {
+            0 => Ok(Self::Cosmetic),
+            1 => Ok(Self::Gameplay),
+            2 => Ok(Self::NotApplicable),
+            _ => Err(PyValueError::new_err(format!("unknown safety verdict kind: {value}"))),
+        }
+    }
 }
 
 /// Detailed result of an MEP-1 cosmetic-safety check.
@@ -223,6 +364,293 @@ fn check_archive(vanilla: &[u8], modded: &[u8]) -> PySafetyVerdict {
     rust_check_archive(vanilla, modded).into()
 }
 
+/// Clean-room MEP-1 gameplay fingerprint bundle (no Nintendo assets).
+#[pyclass(name = "FingerprintBundle")]
+pub struct PyFingerprintBundle {
+    inner: FingerprintBundle,
+}
+
+#[pymethods]
+impl PyFingerprintBundle {
+    /// Decodes a `.mep1` binary fingerprint bundle.
+    #[staticmethod]
+    fn from_bytes(data: &[u8]) -> PyResult<Self> {
+        Ok(Self {
+            inner: FingerprintBundle::from_bytes(data).map_err(to_py_err)?,
+        })
+    }
+
+    /// Number of vanilla file entries in the bundle.
+    #[getter]
+    fn entry_count(&self) -> usize {
+        self.inner.entries.len()
+    }
+
+    /// Verifies `modded` `.dat` bytes against the vanilla entry named `file_name`.
+    fn verify_file(&self, file_name: &str, modded: &[u8]) -> PySafetyVerdict {
+        self.inner.verify_file(file_name, modded).into()
+    }
+
+    /// Auto-matches `modded` `.dat` bytes by public root symbols and verifies them.
+    /// Returns `(matched_stem, verdict)` or `None`.
+    fn verify_by_roots(&self, modded: &[u8]) -> Option<(String, PySafetyVerdict)> {
+        self.inner
+            .verify_by_roots(modded)
+            .map(|(stem, verdict)| (stem.to_string(), verdict.into()))
+    }
+}
+
+/// `HSD_PObjDesc` deformation type constants (`PObj.pobj_type`).
+#[pyclass(frozen, name = "PObjType")]
+pub struct PyPObjType;
+
+#[pymethods]
+impl PyPObjType {
+    /// Rigid or shared-vertex skinning (`0x0000`).
+    #[classattr]
+    const SKIN: u16 = tgg_hsd::hsd::pobj::flags::SKIN;
+    /// Morph-target shape animation (`0x1000`).
+    #[classattr]
+    const SHAPEANIM: u16 = tgg_hsd::hsd::pobj::flags::SHAPEANIM;
+    /// Multi-bone weighted envelope skinning (`0x2000`).
+    #[classattr]
+    const ENVELOPE: u16 = tgg_hsd::hsd::pobj::flags::ENVELOPE;
+    /// Deformation type bitmask (`0x3000`).
+    #[classattr]
+    const TYPE_MASK: u16 = tgg_hsd::hsd::pobj::flags::TYPE_MASK;
+}
+
+/// `HSD_PObjDesc.flags` culling constants.
+#[pyclass(frozen, name = "PObjFlags")]
+pub struct PyPObjFlags;
+
+#[pymethods]
+impl PyPObjFlags {
+    /// Front-face culling (`0x4000`).
+    #[classattr]
+    const CULLFRONT: u16 = tgg_hsd::hsd::pobj::flags::CULLFRONT;
+    /// Back-face culling (`0x8000`).
+    #[classattr]
+    const CULLBACK: u16 = tgg_hsd::hsd::pobj::flags::CULLBACK;
+    /// Culling flag bitmask (`0xC000`).
+    #[classattr]
+    const CULL_MASK: u16 = tgg_hsd::hsd::pobj::flags::CULL_MASK;
+}
+
+/// `HSD_JObjDesc.flags` bit constants.
+#[pyclass(frozen, name = "JObjFlags")]
+pub struct PyJObjFlags;
+
+#[pymethods]
+#[allow(missing_docs)]
+impl PyJObjFlags {
+    #[classattr]
+    const SKELETON: u32 = tgg_hsd::hsd::jobj::flags::SKELETON;
+    #[classattr]
+    const SKELETON_ROOT: u32 = tgg_hsd::hsd::jobj::flags::SKELETON_ROOT;
+    #[classattr]
+    const ENVELOPE_MODEL: u32 = tgg_hsd::hsd::jobj::flags::ENVELOPE_MODEL;
+    #[classattr]
+    const CLASSICAL_SCALE: u32 = tgg_hsd::hsd::jobj::flags::CLASSICAL_SCALE;
+    #[classattr]
+    const HIDDEN: u32 = tgg_hsd::hsd::jobj::flags::HIDDEN;
+    #[classattr]
+    const PTCL: u32 = tgg_hsd::hsd::jobj::flags::PTCL;
+    #[classattr]
+    const MTX_DIRTY: u32 = tgg_hsd::hsd::jobj::flags::MTX_DIRTY;
+    #[classattr]
+    const LIGHTING: u32 = tgg_hsd::hsd::jobj::flags::LIGHTING;
+    #[classattr]
+    const TEXGEN: u32 = tgg_hsd::hsd::jobj::flags::TEXGEN;
+    #[classattr]
+    const BILLBOARD: u32 = tgg_hsd::hsd::jobj::flags::BILLBOARD;
+    #[classattr]
+    const VBILLBOARD: u32 = tgg_hsd::hsd::jobj::flags::VBILLBOARD;
+    #[classattr]
+    const HBILLBOARD: u32 = tgg_hsd::hsd::jobj::flags::HBILLBOARD;
+    #[classattr]
+    const RBILLBOARD: u32 = tgg_hsd::hsd::jobj::flags::RBILLBOARD;
+    #[classattr]
+    const INSTANCE: u32 = tgg_hsd::hsd::jobj::flags::INSTANCE;
+    #[classattr]
+    const PBILLBOARD: u32 = tgg_hsd::hsd::jobj::flags::PBILLBOARD;
+    #[classattr]
+    const SPLINE: u32 = tgg_hsd::hsd::jobj::flags::SPLINE;
+    #[classattr]
+    const FLIP_IK: u32 = tgg_hsd::hsd::jobj::flags::FLIP_IK;
+    #[classattr]
+    const SPECULAR: u32 = tgg_hsd::hsd::jobj::flags::SPECULAR;
+    #[classattr]
+    const USE_QUATERNION: u32 = tgg_hsd::hsd::jobj::flags::USE_QUATERNION;
+    #[classattr]
+    const NULL_OBJ: u32 = tgg_hsd::hsd::jobj::flags::NULL_OBJ;
+    #[classattr]
+    const JOINT1: u32 = tgg_hsd::hsd::jobj::flags::JOINT1;
+    #[classattr]
+    const JOINT2: u32 = tgg_hsd::hsd::jobj::flags::JOINT2;
+    #[classattr]
+    const JOINT: u32 = tgg_hsd::hsd::jobj::flags::JOINT;
+    #[classattr]
+    const EFFECTOR: u32 = tgg_hsd::hsd::jobj::flags::EFFECTOR;
+    #[classattr]
+    const USER_DEF_MTX: u32 = tgg_hsd::hsd::jobj::flags::USER_DEF_MTX;
+    #[classattr]
+    const MTX_INDEP_PARENT: u32 = tgg_hsd::hsd::jobj::flags::MTX_INDEP_PARENT;
+    #[classattr]
+    const MTX_INDEP_SRT: u32 = tgg_hsd::hsd::jobj::flags::MTX_INDEP_SRT;
+    #[classattr]
+    const ROOT_OPA: u32 = tgg_hsd::hsd::jobj::flags::ROOT_OPA;
+    #[classattr]
+    const ROOT_XLU: u32 = tgg_hsd::hsd::jobj::flags::ROOT_XLU;
+    #[classattr]
+    const ROOT_TEXEDGE: u32 = tgg_hsd::hsd::jobj::flags::ROOT_TEXEDGE;
+    #[classattr]
+    const ROOT_MASK: u32 = tgg_hsd::hsd::jobj::flags::ROOT_MASK;
+}
+
+/// `HSD_MObjDesc.render_flags` bit constants.
+#[pyclass(frozen, name = "MObjRenderFlags")]
+pub struct PyMObjRenderFlags;
+
+#[pymethods]
+#[allow(missing_docs)]
+impl PyMObjRenderFlags {
+    #[classattr]
+    const CONSTANT: u32 = tgg_hsd::hsd::mobj::render_flags::CONSTANT;
+    #[classattr]
+    const VERTEX: u32 = tgg_hsd::hsd::mobj::render_flags::VERTEX;
+    #[classattr]
+    const DIFFUSE: u32 = tgg_hsd::hsd::mobj::render_flags::DIFFUSE;
+    #[classattr]
+    const SPECULAR: u32 = tgg_hsd::hsd::mobj::render_flags::SPECULAR;
+    #[classattr]
+    const TEX0: u32 = tgg_hsd::hsd::mobj::render_flags::TEX0;
+    #[classattr]
+    const TEX1: u32 = tgg_hsd::hsd::mobj::render_flags::TEX1;
+    #[classattr]
+    const TEX2: u32 = tgg_hsd::hsd::mobj::render_flags::TEX2;
+    #[classattr]
+    const TEX3: u32 = tgg_hsd::hsd::mobj::render_flags::TEX3;
+    #[classattr]
+    const TEX4: u32 = tgg_hsd::hsd::mobj::render_flags::TEX4;
+    #[classattr]
+    const TEX5: u32 = tgg_hsd::hsd::mobj::render_flags::TEX5;
+    #[classattr]
+    const TEX6: u32 = tgg_hsd::hsd::mobj::render_flags::TEX6;
+    #[classattr]
+    const TEX7: u32 = tgg_hsd::hsd::mobj::render_flags::TEX7;
+    #[classattr]
+    const TEXTURES: u32 = tgg_hsd::hsd::mobj::render_flags::TEXTURES;
+    #[classattr]
+    const TOON: u32 = tgg_hsd::hsd::mobj::render_flags::TOON;
+    #[classattr]
+    const ALPHA_COMPAT: u32 = tgg_hsd::hsd::mobj::render_flags::ALPHA_COMPAT;
+    #[classattr]
+    const ALPHA_MAT: u32 = tgg_hsd::hsd::mobj::render_flags::ALPHA_MAT;
+    #[classattr]
+    const ALPHA_VTX: u32 = tgg_hsd::hsd::mobj::render_flags::ALPHA_VTX;
+    #[classattr]
+    const ALPHA_BOTH: u32 = tgg_hsd::hsd::mobj::render_flags::ALPHA_BOTH;
+    #[classattr]
+    const SHADOW: u32 = tgg_hsd::hsd::mobj::render_flags::SHADOW;
+    #[classattr]
+    const ZMODE_ALWAYS: u32 = tgg_hsd::hsd::mobj::render_flags::ZMODE_ALWAYS;
+    #[classattr]
+    const NO_ZUPDATE: u32 = tgg_hsd::hsd::mobj::render_flags::NO_ZUPDATE;
+    #[classattr]
+    const XLU: u32 = tgg_hsd::hsd::mobj::render_flags::XLU;
+    #[classattr]
+    const BLENDING: u32 = tgg_hsd::hsd::mobj::render_flags::BLENDING;
+}
+
+/// `HSD_TObjDesc.flags` bit constants.
+#[pyclass(frozen, name = "TObjFlags")]
+pub struct PyTObjFlags;
+
+#[pymethods]
+#[allow(missing_docs)]
+impl PyTObjFlags {
+    #[classattr]
+    const COORD_UV: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_UV;
+    #[classattr]
+    const COORD_REFLECTION: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_REFLECTION;
+    #[classattr]
+    const COORD_HILIGHT: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_HILIGHT;
+    #[classattr]
+    const COORD_SHADOW: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_SHADOW;
+    #[classattr]
+    const COORD_TOON: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_TOON;
+    #[classattr]
+    const COORD_GRADATION: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_GRADATION;
+    #[classattr]
+    const COORD_BACKLIGHT: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_BACKLIGHT;
+    #[classattr]
+    const COORD_MASK: u32 = tgg_hsd::hsd::tobj::texture_flags::COORD_MASK;
+    #[classattr]
+    const LIGHTMAP_DIFFUSE: u32 = tgg_hsd::hsd::tobj::texture_flags::LIGHTMAP_DIFFUSE;
+    #[classattr]
+    const LIGHTMAP_SPECULAR: u32 = tgg_hsd::hsd::tobj::texture_flags::LIGHTMAP_SPECULAR;
+    #[classattr]
+    const LIGHTMAP_AMBIENT: u32 = tgg_hsd::hsd::tobj::texture_flags::LIGHTMAP_AMBIENT;
+    #[classattr]
+    const LIGHTMAP_EXT: u32 = tgg_hsd::hsd::tobj::texture_flags::LIGHTMAP_EXT;
+    #[classattr]
+    const LIGHTMAP_SHADOW: u32 = tgg_hsd::hsd::tobj::texture_flags::LIGHTMAP_SHADOW;
+    #[classattr]
+    const COLORMAP_NONE: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_NONE;
+    #[classattr]
+    const COLORMAP_ALPHA_MASK: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_ALPHA_MASK;
+    #[classattr]
+    const COLORMAP_RGB_MASK: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_RGB_MASK;
+    #[classattr]
+    const COLORMAP_BLEND: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_BLEND;
+    #[classattr]
+    const COLORMAP_MODULATE: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_MODULATE;
+    #[classattr]
+    const COLORMAP_REPLACE: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_REPLACE;
+    #[classattr]
+    const COLORMAP_PASS: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_PASS;
+    #[classattr]
+    const COLORMAP_ADD: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_ADD;
+    #[classattr]
+    const COLORMAP_SUB: u32 = tgg_hsd::hsd::tobj::texture_flags::COLORMAP_SUB;
+    #[classattr]
+    const ALPHAMAP_NONE: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_NONE;
+    #[classattr]
+    const ALPHAMAP_ALPHA_MASK: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_ALPHA_MASK;
+    #[classattr]
+    const ALPHAMAP_BLEND: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_BLEND;
+    #[classattr]
+    const ALPHAMAP_MODULATE: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_MODULATE;
+    #[classattr]
+    const ALPHAMAP_REPLACE: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_REPLACE;
+    #[classattr]
+    const ALPHAMAP_PASS: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_PASS;
+    #[classattr]
+    const ALPHAMAP_ADD: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_ADD;
+    #[classattr]
+    const ALPHAMAP_SUB: u32 = tgg_hsd::hsd::tobj::texture_flags::ALPHAMAP_SUB;
+    #[classattr]
+    const BUMP: u32 = tgg_hsd::hsd::tobj::texture_flags::BUMP;
+}
+
+/// GX texture wrap mode constants (`TObj.wrap_s` / `TObj.wrap_t`).
+#[pyclass(frozen, name = "WrapMode")]
+pub struct PyWrapMode;
+
+#[pymethods]
+impl PyWrapMode {
+    /// Clamp to edge (`GX_CLAMP = 0`).
+    #[classattr]
+    const CLAMP: u32 = 0;
+    /// Repeat (`GX_REPEAT = 1`).
+    #[classattr]
+    const REPEAT: u32 = 1;
+    /// Mirrored repeat (`GX_MIRROR = 2`).
+    #[classattr]
+    const MIRROR: u32 = 2;
+}
+
 /// Named public or external root node inside a [`PyDatFile`].
 #[pyclass(frozen, from_py_object, name = "RootNode")]
 #[derive(Clone, Debug)]
@@ -279,6 +707,9 @@ pub struct PyJObj {
     /// Next sibling joint offset.
     #[pyo3(get)]
     pub next_ptr: Option<u32>,
+    /// Raw flag-selected union pointer at `+0x10` (`DObj`, `Spline`, or `Ptcl`).
+    #[pyo3(get)]
+    pub union_ptr: Option<u32>,
     /// `DObj` offset when neither `SPLINE` nor `PTCL` is set.
     #[pyo3(get)]
     pub dobj_ptr: Option<u32>,
@@ -297,6 +728,18 @@ pub struct PyJObj {
     /// Optional `RObj` chain offset.
     #[pyo3(get)]
     pub robj_ptr: Option<u32>,
+    inner: JObj,
+}
+
+type Matrix3x4Rows = Vec<(f32, f32, f32, f32)>;
+
+#[pymethods]
+impl PyJObj {
+    /// Reads the 3x4 row-major inverse bind matrix from `dat`, or returns `None` if absent.
+    fn inverse_bind_matrix(&self, dat: &PyDatFile) -> PyResult<Option<Matrix3x4Rows>> {
+        let rows = self.inner.inverse_bind_rows(&dat.inner).map_err(to_py_err)?;
+        Ok(rows.map(|r| r.into_iter().map(|row| (row[0], row[1], row[2], row[3])).collect()))
+    }
 }
 
 impl From<JObj> for PyJObj {
@@ -306,12 +749,14 @@ impl From<JObj> for PyJObj {
             flags: j.flags,
             child_ptr: j.child_ptr,
             next_ptr: j.next_ptr,
+            union_ptr: j.union_ptr,
             dobj_ptr: j.dobj_ptr,
             rotation: (j.rotation[0], j.rotation[1], j.rotation[2]),
             scale: (j.scale[0], j.scale[1], j.scale[2]),
             translation: (j.translation[0], j.translation[1], j.translation[2]),
             inverse_bind_ptr: j.inverse_bind_ptr,
             robj_ptr: j.robj_ptr,
+            inner: j,
         }
     }
 }
@@ -411,6 +856,122 @@ impl From<&PyMaterial> for Material {
     }
 }
 
+/// Pixel-engine descriptor (`HSD_PEDesc`, `0x0C` bytes).
+#[pyclass(from_py_object, name = "PEDesc")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyPEDesc {
+    /// PE flags (`+0x00`).
+    #[pyo3(get, set)]
+    pub flags: u8,
+    /// Alpha reference 0 (`+0x01`).
+    #[pyo3(get, set)]
+    pub ref0: u8,
+    /// Alpha reference 1 (`+0x02`).
+    #[pyo3(get, set)]
+    pub ref1: u8,
+    /// Destination alpha (`+0x03`).
+    #[pyo3(get, set)]
+    pub dst_alpha: u8,
+    /// GX blend mode (`+0x04`).
+    #[pyo3(get, set)]
+    pub blend_mode: u8,
+    /// GX source blend factor (`+0x05`).
+    #[pyo3(get, set)]
+    pub src_factor: u8,
+    /// GX destination blend factor (`+0x06`).
+    #[pyo3(get, set)]
+    pub dst_factor: u8,
+    /// GX logic op (`+0x07`).
+    #[pyo3(get, set)]
+    pub logic_op: u8,
+    /// GX depth compare function (`+0x08`).
+    #[pyo3(get, set)]
+    pub z_compare: u8,
+    /// GX alpha compare 0 (`+0x09`).
+    #[pyo3(get, set)]
+    pub alpha_compare0: u8,
+    /// GX alpha compare op (`+0x0A`).
+    #[pyo3(get, set)]
+    pub alpha_op: u8,
+    /// GX alpha compare 1 (`+0x0B`).
+    #[pyo3(get, set)]
+    pub alpha_compare1: u8,
+}
+
+#[pymethods]
+impl PyPEDesc {
+    #[new]
+    #[pyo3(signature = (flags=0, ref0=0, ref1=0, dst_alpha=0, blend_mode=0, src_factor=0, dst_factor=0, logic_op=0, z_compare=3, alpha_compare0=7, alpha_op=0, alpha_compare1=7))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        flags: u8,
+        ref0: u8,
+        ref1: u8,
+        dst_alpha: u8,
+        blend_mode: u8,
+        src_factor: u8,
+        dst_factor: u8,
+        logic_op: u8,
+        z_compare: u8,
+        alpha_compare0: u8,
+        alpha_op: u8,
+        alpha_compare1: u8,
+    ) -> Self {
+        Self {
+            flags,
+            ref0,
+            ref1,
+            dst_alpha,
+            blend_mode,
+            src_factor,
+            dst_factor,
+            logic_op,
+            z_compare,
+            alpha_compare0,
+            alpha_op,
+            alpha_compare1,
+        }
+    }
+}
+
+impl From<PEDesc> for PyPEDesc {
+    fn from(p: PEDesc) -> Self {
+        Self {
+            flags: p.flags,
+            ref0: p.ref0,
+            ref1: p.ref1,
+            dst_alpha: p.dst_alpha,
+            blend_mode: p.blend_mode,
+            src_factor: p.src_factor,
+            dst_factor: p.dst_factor,
+            logic_op: p.logic_op,
+            z_compare: p.z_compare,
+            alpha_compare0: p.alpha_compare0,
+            alpha_op: p.alpha_op,
+            alpha_compare1: p.alpha_compare1,
+        }
+    }
+}
+
+impl From<&PyPEDesc> for PEDesc {
+    fn from(p: &PyPEDesc) -> Self {
+        Self {
+            flags: p.flags,
+            ref0: p.ref0,
+            ref1: p.ref1,
+            dst_alpha: p.dst_alpha,
+            blend_mode: p.blend_mode,
+            src_factor: p.src_factor,
+            dst_factor: p.dst_factor,
+            logic_op: p.logic_op,
+            z_compare: p.z_compare,
+            alpha_compare0: p.alpha_compare0,
+            alpha_op: p.alpha_op,
+            alpha_compare1: p.alpha_compare1,
+        }
+    }
+}
+
 /// Material Object (`HSD_MObjDesc`).
 #[pyclass(frozen, from_py_object, name = "MObj")]
 #[derive(Clone, Debug)]
@@ -433,6 +994,9 @@ pub struct PyMObj {
     /// Parsed `Material` if present.
     #[pyo3(get)]
     pub material: Option<PyMaterial>,
+    /// Parsed `PEDesc` if present.
+    #[pyo3(get)]
+    pub pe_desc: Option<PyPEDesc>,
 }
 
 impl From<MObj> for PyMObj {
@@ -444,6 +1008,7 @@ impl From<MObj> for PyMObj {
             material_ptr: m.material_ptr,
             pe_desc_ptr: m.pe_desc_ptr,
             material: m.material.map(Into::into),
+            pe_desc: m.pe_desc.map(Into::into),
         }
     }
 }
@@ -461,13 +1026,39 @@ pub struct PyImageDesc {
     /// Image height in texels.
     #[pyo3(get)]
     pub height: u16,
-    /// Raw `GXTexFmt` value.
-    #[pyo3(get)]
-    pub format: u32,
     /// Mipmap flag.
     #[pyo3(get)]
     pub mipmap: u32,
+    /// Minimum LOD.
+    #[pyo3(get)]
+    pub min_lod: f32,
+    /// Maximum LOD.
+    #[pyo3(get)]
+    pub max_lod: f32,
     inner: ImageDesc,
+}
+
+#[pymethods]
+impl PyImageDesc {
+    /// `TextureFormat` enum value (falls back to raw `int` for unknown GX format codes).
+    #[getter]
+    fn format<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(fmt) = PyTextureFormat::try_from_u32(self.inner.format) {
+            fmt.into_pyobject(py).map(Bound::into_any)
+        } else {
+            self.inner
+                .format
+                .into_pyobject(py)
+                .map(Bound::into_any)
+                .map_err(Into::into)
+        }
+    }
+
+    /// Short GX texture format name (e.g. `"CMP"`, `"RGBA8"`, `"CI8"`).
+    #[getter]
+    fn format_name(&self) -> &'static str {
+        self.inner.format_name()
+    }
 }
 
 impl From<ImageDesc> for PyImageDesc {
@@ -476,8 +1067,9 @@ impl From<ImageDesc> for PyImageDesc {
             data_ptr: inner.data_ptr,
             width: inner.width,
             height: inner.height,
-            format: inner.format,
             mipmap: inner.mipmap,
+            min_lod: inner.min_lod,
+            max_lod: inner.max_lod,
             inner,
         }
     }
@@ -490,22 +1082,175 @@ pub struct PyTlutDesc {
     /// Palette buffer data-section offset.
     #[pyo3(get)]
     pub data_ptr: Option<u32>,
-    /// Raw `GXTlutFmt` value.
-    #[pyo3(get)]
-    pub format: u32,
     /// Number of palette entries.
     #[pyo3(get)]
     pub color_count: u16,
     inner: TlutDesc,
 }
 
+#[pymethods]
+impl PyTlutDesc {
+    /// `PaletteFormat` enum value (falls back to raw `int` for unknown GX format codes).
+    #[getter]
+    fn format<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(fmt) = PyPaletteFormat::try_from_u32(self.inner.format) {
+            fmt.into_pyobject(py).map(Bound::into_any)
+        } else {
+            self.inner
+                .format
+                .into_pyobject(py)
+                .map(Bound::into_any)
+                .map_err(Into::into)
+        }
+    }
+}
+
 impl From<TlutDesc> for PyTlutDesc {
     fn from(inner: TlutDesc) -> Self {
         Self {
             data_ptr: inner.data_ptr,
-            format: inner.format,
             color_count: inner.color_count,
             inner,
+        }
+    }
+}
+
+/// Per-texture custom TEV stage descriptor (`HSD_TObjTevDesc`, `0x20` bytes).
+#[pyclass(from_py_object, name = "TObjTevDesc")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyTObjTevDesc {
+    /// Color TEV op (`+0x00`).
+    #[pyo3(get, set)]
+    pub color_op: u8,
+    /// Alpha TEV op (`+0x01`).
+    #[pyo3(get, set)]
+    pub alpha_op: u8,
+    /// Color TEV bias (`+0x02`).
+    #[pyo3(get, set)]
+    pub color_bias: u8,
+    /// Alpha TEV bias (`+0x03`).
+    #[pyo3(get, set)]
+    pub alpha_bias: u8,
+    /// Color TEV scale (`+0x04`).
+    #[pyo3(get, set)]
+    pub color_scale: u8,
+    /// Alpha TEV scale (`+0x05`).
+    #[pyo3(get, set)]
+    pub alpha_scale: u8,
+    /// Color TEV clamp (`+0x06`).
+    #[pyo3(get, set)]
+    pub color_clamp: u8,
+    /// Alpha TEV clamp (`+0x07`).
+    #[pyo3(get, set)]
+    pub alpha_clamp: u8,
+    /// Color TEV inputs `(a, b, c, d)`.
+    #[pyo3(get, set)]
+    pub color_inputs: (u8, u8, u8, u8),
+    /// Alpha TEV inputs `(a, b, c, d)`.
+    #[pyo3(get, set)]
+    pub alpha_inputs: (u8, u8, u8, u8),
+    /// Konst RGBA.
+    #[pyo3(get, set)]
+    pub konst: (u8, u8, u8, u8),
+    /// TEV0 RGBA.
+    #[pyo3(get, set)]
+    pub tev0: (u8, u8, u8, u8),
+    /// TEV1 RGBA.
+    #[pyo3(get, set)]
+    pub tev1: (u8, u8, u8, u8),
+    /// Active bitmask.
+    #[pyo3(get, set)]
+    pub active: u32,
+}
+
+#[pymethods]
+impl PyTObjTevDesc {
+    #[new]
+    #[pyo3(signature = (color_op=0, alpha_op=0, color_bias=0, alpha_bias=0, color_scale=0, alpha_scale=0, color_clamp=1, alpha_clamp=1, color_inputs=(15, 15, 15, 15), alpha_inputs=(7, 7, 7, 7), konst=(0, 0, 0, 0), tev0=(0, 0, 0, 0), tev1=(0, 0, 0, 0), active=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        color_op: u8,
+        alpha_op: u8,
+        color_bias: u8,
+        alpha_bias: u8,
+        color_scale: u8,
+        alpha_scale: u8,
+        color_clamp: u8,
+        alpha_clamp: u8,
+        color_inputs: (u8, u8, u8, u8),
+        alpha_inputs: (u8, u8, u8, u8),
+        konst: (u8, u8, u8, u8),
+        tev0: (u8, u8, u8, u8),
+        tev1: (u8, u8, u8, u8),
+        active: u32,
+    ) -> Self {
+        Self {
+            color_op,
+            alpha_op,
+            color_bias,
+            alpha_bias,
+            color_scale,
+            alpha_scale,
+            color_clamp,
+            alpha_clamp,
+            color_inputs,
+            alpha_inputs,
+            konst,
+            tev0,
+            tev1,
+            active,
+        }
+    }
+}
+
+impl From<TObjTevDesc> for PyTObjTevDesc {
+    fn from(t: TObjTevDesc) -> Self {
+        Self {
+            color_op: t.color_op,
+            alpha_op: t.alpha_op,
+            color_bias: t.color_bias,
+            alpha_bias: t.alpha_bias,
+            color_scale: t.color_scale,
+            alpha_scale: t.alpha_scale,
+            color_clamp: t.color_clamp,
+            alpha_clamp: t.alpha_clamp,
+            color_inputs: (
+                t.color_inputs[0],
+                t.color_inputs[1],
+                t.color_inputs[2],
+                t.color_inputs[3],
+            ),
+            alpha_inputs: (
+                t.alpha_inputs[0],
+                t.alpha_inputs[1],
+                t.alpha_inputs[2],
+                t.alpha_inputs[3],
+            ),
+            konst: (t.konst[0], t.konst[1], t.konst[2], t.konst[3]),
+            tev0: (t.tev0[0], t.tev0[1], t.tev0[2], t.tev0[3]),
+            tev1: (t.tev1[0], t.tev1[1], t.tev1[2], t.tev1[3]),
+            active: t.active,
+        }
+    }
+}
+
+impl From<&PyTObjTevDesc> for TObjTevDesc {
+    fn from(t: &PyTObjTevDesc) -> Self {
+        Self {
+            color_op: t.color_op,
+            alpha_op: t.alpha_op,
+            color_bias: t.color_bias,
+            alpha_bias: t.alpha_bias,
+            color_scale: t.color_scale,
+            alpha_scale: t.alpha_scale,
+            color_clamp: t.color_clamp,
+            alpha_clamp: t.alpha_clamp,
+            color_inputs: [t.color_inputs.0, t.color_inputs.1, t.color_inputs.2, t.color_inputs.3],
+            alpha_inputs: [t.alpha_inputs.0, t.alpha_inputs.1, t.alpha_inputs.2, t.alpha_inputs.3],
+            konst: [t.konst.0, t.konst.1, t.konst.2, t.konst.3],
+            tev0: [t.tev0.0, t.tev0.1, t.tev0.2, t.tev0.3],
+            tev1: [t.tev1.0, t.tev1.1, t.tev1.2, t.tev1.3],
+            active: t.active,
         }
     }
 }
@@ -541,24 +1286,42 @@ pub struct PyTObj {
     /// T wrap mode.
     #[pyo3(get)]
     pub wrap_t: u32,
+    /// S-axis repeat count.
+    #[pyo3(get)]
+    pub repeat_s: u8,
+    /// T-axis repeat count.
+    #[pyo3(get)]
+    pub repeat_t: u8,
     /// Blend/combiner flags.
     #[pyo3(get)]
     pub flags: u32,
     /// Blend factor.
     #[pyo3(get)]
     pub blending: f32,
+    /// Magnification filter.
+    #[pyo3(get)]
+    pub mag_filter: u32,
     /// `ImageDesc` offset.
     #[pyo3(get)]
     pub image_ptr: Option<u32>,
     /// `TlutDesc` offset.
     #[pyo3(get)]
     pub tlut_ptr: Option<u32>,
+    /// `TexLODDesc` offset.
+    #[pyo3(get)]
+    pub lod_ptr: Option<u32>,
+    /// `TObjTevDesc` offset.
+    #[pyo3(get)]
+    pub tev_ptr: Option<u32>,
     /// Parsed `ImageDesc` if present.
     #[pyo3(get)]
     pub image: Option<PyImageDesc>,
     /// Parsed `TlutDesc` if present.
     #[pyo3(get)]
     pub tlut: Option<PyTlutDesc>,
+    /// Parsed `TObjTevDesc` if present.
+    #[pyo3(get)]
+    pub tev_desc: Option<PyTObjTevDesc>,
 }
 
 impl From<TObj> for PyTObj {
@@ -573,12 +1336,18 @@ impl From<TObj> for PyTObj {
             translation: (t.translation[0], t.translation[1], t.translation[2]),
             wrap_s: t.wrap_s,
             wrap_t: t.wrap_t,
+            repeat_s: t.repeat_s,
+            repeat_t: t.repeat_t,
             flags: t.flags,
             blending: t.blending,
+            mag_filter: t.mag_filter,
             image_ptr: t.image_ptr,
             tlut_ptr: t.tlut_ptr,
+            lod_ptr: t.lod_ptr,
+            tev_ptr: t.tev_ptr,
             image: t.image.map(Into::into),
             tlut: t.tlut.map(Into::into),
+            tev_desc: t.tev_desc.map(Into::into),
         }
     }
 }
@@ -684,21 +1453,51 @@ pub struct PyDecodedMesh {
     /// Vertex normals `[(nx, ny, nz), ...]`.
     #[pyo3(get)]
     pub normals: Vec<(f32, f32, f32)>,
-    /// Primary texture coordinates `[(u, v), ...]`.
+    /// Primary texture coordinates (`TEX0`) `[(u, v), ...]`.
     #[pyo3(get)]
     pub tex_coords_0: Vec<(f32, f32)>,
-    /// Vertex colors `[(r, g, b, a), ...]` in `0.0..=1.0`.
+    /// Secondary texture coordinates (`TEX1`) `[(u, v), ...]`.
+    #[pyo3(get)]
+    pub tex_coords_1: Vec<(f32, f32)>,
+    /// Bitmask of populated texture coordinate sets (`1 << set` for `0..=7`).
+    #[pyo3(get)]
+    pub tex_coord_mask: u8,
+    /// Vertex color channel 0 `[(r, g, b, a), ...]` in `0.0..=1.0`.
     #[pyo3(get)]
     pub colors_0: Vec<(f32, f32, f32, f32)>,
-    /// Raw GX `PNMTXIDX` values (divide by 3 for envelope index).
+    /// `True` when `GX_VA_CLR0` was present on this `PObj`.
+    #[pyo3(get)]
+    pub has_color0: bool,
+    /// Vertex color channel 1 `[(r, g, b, a), ...]` in `0.0..=1.0`.
+    #[pyo3(get)]
+    pub colors_1: Vec<(f32, f32, f32, f32)>,
+    /// `True` when `GX_VA_CLR1` was present on this `PObj`.
+    #[pyo3(get)]
+    pub has_color1: bool,
+    /// Raw GX `PNMTXIDX` values (`0, 3, 6, ...`).
     #[pyo3(get)]
     pub pn_mtx_indices: Vec<u16>,
-    /// Triangulated face index triples `[(i0, i1, i2), ...]`.
+    /// Logical envelope indices (`pn_mtx_idx // 3`).
+    #[pyo3(get)]
+    pub envelope_indices: Vec<u16>,
+    /// Triangulated face index triples `[(i0, i1, i2), ...]` (GX CW front-face winding).
     #[pyo3(get)]
     pub triangles: Vec<(usize, usize, usize)>,
+    all_tex_coords: [Vec<(f32, f32)>; 8],
 }
 
-/// One vertex input for [`PyBlockGraph::build_pobj`].
+#[pymethods]
+impl PyDecodedMesh {
+    /// Returns the UV list `[(u, v), ...]` for texture coordinate set `set_index` (`0..=7`).
+    fn tex_coords(&self, set_index: usize) -> PyResult<Vec<(f32, f32)>> {
+        self.all_tex_coords
+            .get(set_index)
+            .cloned()
+            .ok_or_else(|| PyValueError::new_err("tex_coords set_index must be in 0..=7"))
+    }
+}
+
+/// One vertex input for [`PyBlockGraph::build_pobj`] and [`PyBlockGraph::build_pobj_chain`].
 #[pyclass(from_py_object, name = "MeshVertex")]
 #[derive(Clone, Copy, Debug)]
 pub struct PyMeshVertex {
@@ -711,31 +1510,78 @@ pub struct PyMeshVertex {
     /// Optional `TEX0` `(u, v)`.
     #[pyo3(get, set)]
     pub tex0: Option<(f32, f32)>,
+    /// Optional `TEX1` `(u, v)`.
+    #[pyo3(get, set)]
+    pub tex1: Option<(f32, f32)>,
     /// Optional `CLR0` `(r, g, b, a)` in `0..=255`.
     #[pyo3(get, set)]
     pub color0: Option<(u8, u8, u8, u8)>,
+    /// Optional `CLR1` `(r, g, b, a)` in `0..=255`.
+    #[pyo3(get, set)]
+    pub color1: Option<(u8, u8, u8, u8)>,
     /// Envelope index (`0..envelopes.len()`) for enveloped meshes.
     #[pyo3(get, set)]
     pub envelope_index: u8,
+    tex_extra: [Option<(f32, f32)>; 6], // TEX2..=TEX7
 }
 
 #[pymethods]
 impl PyMeshVertex {
     #[new]
-    #[pyo3(signature = (position, normal=None, tex0=None, color0=None, envelope_index=0))]
+    #[pyo3(signature = (position, normal=None, tex0=None, color0=None, envelope_index=0, tex1=None, color1=None, tex_coords=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         position: (f32, f32, f32),
         normal: Option<(f32, f32, f32)>,
-        tex0: Option<(f32, f32)>,
+        mut tex0: Option<(f32, f32)>,
         color0: Option<(u8, u8, u8, u8)>,
         envelope_index: u8,
-    ) -> Self {
-        Self {
+        mut tex1: Option<(f32, f32)>,
+        color1: Option<(u8, u8, u8, u8)>,
+        tex_coords: Option<HashMap<usize, (f32, f32)>>,
+    ) -> PyResult<Self> {
+        let mut tex_extra = [None; 6];
+        if let Some(map) = tex_coords {
+            for (set, uv) in map {
+                match set {
+                    0 => tex0 = Some(uv),
+                    1 => tex1 = Some(uv),
+                    2..=7 => tex_extra[set - 2] = Some(uv),
+                    _ => return Err(PyValueError::new_err("tex_coords key must be in 0..=7")),
+                }
+            }
+        }
+        Ok(Self {
             position,
             normal,
             tex0,
+            tex1,
             color0,
+            color1,
             envelope_index,
+            tex_extra,
+        })
+    }
+}
+
+impl From<PyMeshVertex> for MeshVertex {
+    fn from(v: PyMeshVertex) -> Self {
+        Self {
+            position: [v.position.0, v.position.1, v.position.2],
+            normal: v.normal.map(|n| [n.0, n.1, n.2]),
+            tex0: v.tex0.map(|t| [t.0, t.1]),
+            tex_coords_extra: [
+                v.tex1.map(|t| [t.0, t.1]),
+                v.tex_extra[0].map(|t| [t.0, t.1]),
+                v.tex_extra[1].map(|t| [t.0, t.1]),
+                v.tex_extra[2].map(|t| [t.0, t.1]),
+                v.tex_extra[3].map(|t| [t.0, t.1]),
+                v.tex_extra[4].map(|t| [t.0, t.1]),
+                v.tex_extra[5].map(|t| [t.0, t.1]),
+            ],
+            color0: v.color0.map(|c| [c.0, c.1, c.2, c.3]),
+            color1: v.color1.map(|c| [c.0, c.1, c.2, c.3]),
+            envelope_index: v.envelope_index,
         }
     }
 }
@@ -1116,6 +1962,229 @@ impl PyFigaTrack {
     }
 }
 
+/// Joint animation tree node (`HSD_AnimJoint`).
+#[pyclass(frozen, from_py_object, name = "AnimJoint")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyAnimJoint {
+    /// Data-section offset.
+    #[pyo3(get)]
+    pub offset: u32,
+    /// First child `AnimJoint` offset.
+    #[pyo3(get)]
+    pub child_ptr: Option<u32>,
+    /// Next sibling `AnimJoint` offset.
+    #[pyo3(get)]
+    pub next_ptr: Option<u32>,
+    /// Optional `AObj` offset.
+    #[pyo3(get)]
+    pub aobj_ptr: Option<u32>,
+    /// Optional `RObjAnimJoint` offset.
+    #[pyo3(get)]
+    pub robj_anim_ptr: Option<u32>,
+    /// Joint animation flags.
+    #[pyo3(get)]
+    pub flags: u32,
+}
+
+impl From<AnimJoint> for PyAnimJoint {
+    fn from(a: AnimJoint) -> Self {
+        Self {
+            offset: a.offset,
+            child_ptr: a.child_ptr,
+            next_ptr: a.next_ptr,
+            aobj_ptr: a.aobj_ptr,
+            robj_anim_ptr: a.robj_anim_ptr,
+            flags: a.flags,
+        }
+    }
+}
+
+/// Material animation tree node (`HSD_MatAnimJoint`).
+#[pyclass(frozen, from_py_object, name = "MatAnimJoint")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyMatAnimJoint {
+    /// Data-section offset.
+    #[pyo3(get)]
+    pub offset: u32,
+    /// First child `MatAnimJoint` offset.
+    #[pyo3(get)]
+    pub child_ptr: Option<u32>,
+    /// Next sibling `MatAnimJoint` offset.
+    #[pyo3(get)]
+    pub next_ptr: Option<u32>,
+    /// Head of the `MatAnim` list.
+    #[pyo3(get)]
+    pub mat_anim_ptr: Option<u32>,
+}
+
+impl From<MatAnimJoint> for PyMatAnimJoint {
+    fn from(m: MatAnimJoint) -> Self {
+        Self {
+            offset: m.offset,
+            child_ptr: m.child_ptr,
+            next_ptr: m.next_ptr,
+            mat_anim_ptr: m.mat_anim_ptr,
+        }
+    }
+}
+
+/// Material animation entry (`HSD_MatAnim`).
+#[pyclass(frozen, from_py_object, name = "MatAnim")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyMatAnim {
+    /// Data-section offset.
+    #[pyo3(get)]
+    pub offset: u32,
+    /// Next sibling `MatAnim` offset.
+    #[pyo3(get)]
+    pub next_ptr: Option<u32>,
+    /// Optional material `AObj` offset.
+    #[pyo3(get)]
+    pub aobj_ptr: Option<u32>,
+    /// Head of the `TexAnim` list.
+    #[pyo3(get)]
+    pub tex_anim_ptr: Option<u32>,
+    /// Optional render animation offset.
+    #[pyo3(get)]
+    pub render_anim_ptr: Option<u32>,
+}
+
+impl From<MatAnim> for PyMatAnim {
+    fn from(m: MatAnim) -> Self {
+        Self {
+            offset: m.offset,
+            next_ptr: m.next_ptr,
+            aobj_ptr: m.aobj_ptr,
+            tex_anim_ptr: m.tex_anim_ptr,
+            render_anim_ptr: m.render_anim_ptr,
+        }
+    }
+}
+
+/// Texture animation entry (`HSD_TexAnim`).
+#[pyclass(frozen, from_py_object, name = "TexAnim")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyTexAnim {
+    /// Data-section offset.
+    #[pyo3(get)]
+    pub offset: u32,
+    /// Next sibling `TexAnim` offset.
+    #[pyo3(get)]
+    pub next_ptr: Option<u32>,
+    /// Target `GXTexMapID`.
+    #[pyo3(get)]
+    pub texture_map_id: u32,
+    /// Optional texture `AObj` offset.
+    #[pyo3(get)]
+    pub aobj_ptr: Option<u32>,
+    /// Pointer to `image_count` `ImageDesc*` pointers.
+    #[pyo3(get)]
+    pub image_table_ptr: Option<u32>,
+    /// Pointer to `tlut_count` `TlutDesc*` pointers.
+    #[pyo3(get)]
+    pub tlut_table_ptr: Option<u32>,
+    /// Number of entries in `image_table_ptr`.
+    #[pyo3(get)]
+    pub image_count: u16,
+    /// Number of entries in `tlut_table_ptr`.
+    #[pyo3(get)]
+    pub tlut_count: u16,
+}
+
+impl From<TexAnim> for PyTexAnim {
+    fn from(t: TexAnim) -> Self {
+        Self {
+            offset: t.offset,
+            next_ptr: t.next_ptr,
+            texture_map_id: t.texture_map_id,
+            aobj_ptr: t.aobj_ptr,
+            image_table_ptr: t.image_table_ptr,
+            tlut_table_ptr: t.tlut_table_ptr,
+            image_count: t.image_count,
+            tlut_count: t.tlut_count,
+        }
+    }
+}
+
+/// Shape animation joint tree node (`HSD_ShapeAnimJoint`).
+#[pyclass(frozen, from_py_object, name = "ShapeAnimJoint")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyShapeAnimJoint {
+    /// Data-section offset.
+    #[pyo3(get)]
+    pub offset: u32,
+    /// First child `ShapeAnimJoint` offset.
+    #[pyo3(get)]
+    pub child_ptr: Option<u32>,
+    /// Next sibling `ShapeAnimJoint` offset.
+    #[pyo3(get)]
+    pub next_ptr: Option<u32>,
+    /// Head of the `ShapeAnimDObj` list.
+    #[pyo3(get)]
+    pub shape_anim_dobj_ptr: Option<u32>,
+}
+
+impl From<ShapeAnimJoint> for PyShapeAnimJoint {
+    fn from(s: ShapeAnimJoint) -> Self {
+        Self {
+            offset: s.offset,
+            child_ptr: s.child_ptr,
+            next_ptr: s.next_ptr,
+            shape_anim_dobj_ptr: s.shape_anim_dobj_ptr,
+        }
+    }
+}
+
+/// Per-DObj shape animation link (`HSD_ShapeAnimDObj`).
+#[pyclass(frozen, from_py_object, name = "ShapeAnimDObj")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyShapeAnimDObj {
+    /// Data-section offset.
+    #[pyo3(get)]
+    pub offset: u32,
+    /// Next sibling `ShapeAnimDObj` offset.
+    #[pyo3(get)]
+    pub next_ptr: Option<u32>,
+    /// Head of the `ShapeAnim` list.
+    #[pyo3(get)]
+    pub shape_anim_ptr: Option<u32>,
+}
+
+impl From<ShapeAnimDObj> for PyShapeAnimDObj {
+    fn from(s: ShapeAnimDObj) -> Self {
+        Self {
+            offset: s.offset,
+            next_ptr: s.next_ptr,
+            shape_anim_ptr: s.shape_anim_ptr,
+        }
+    }
+}
+
+/// Per-PObj shape animation node (`HSD_ShapeAnim`).
+#[pyclass(frozen, from_py_object, name = "ShapeAnim")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyShapeAnim {
+    /// Data-section offset.
+    #[pyo3(get)]
+    pub offset: u32,
+    /// Next sibling `ShapeAnim` offset.
+    #[pyo3(get)]
+    pub next_ptr: Option<u32>,
+    /// Optional `AObj` offset.
+    #[pyo3(get)]
+    pub aobj_ptr: Option<u32>,
+}
+
+impl From<ShapeAnim> for PyShapeAnim {
+    fn from(s: ShapeAnim) -> Self {
+        Self {
+            offset: s.offset,
+            next_ptr: s.next_ptr,
+            aobj_ptr: s.aobj_ptr,
+        }
+    }
+}
+
 /// Flattened joint animation tree (`HSD_FigaTree`).
 #[pyclass(frozen, from_py_object, name = "FigaTree")]
 #[derive(Clone, Debug)]
@@ -1420,6 +2489,64 @@ impl PyDatFile {
         Ok(FigaTree::parse(&self.inner, offset).map_err(to_py_err)?.into())
     }
 
+    /// Parses a `PEDesc` at `offset`.
+    fn parse_pe_desc(&self, offset: u32) -> PyResult<PyPEDesc> {
+        Ok(PEDesc::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses a `TObjTevDesc` at `offset`.
+    fn parse_tobj_tev_desc(&self, offset: u32) -> PyResult<PyTObjTevDesc> {
+        Ok(TObjTevDesc::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses an `AnimJoint` at `offset`.
+    fn parse_anim_joint(&self, offset: u32) -> PyResult<PyAnimJoint> {
+        Ok(AnimJoint::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses a `MatAnimJoint` at `offset`.
+    fn parse_mat_anim_joint(&self, offset: u32) -> PyResult<PyMatAnimJoint> {
+        Ok(MatAnimJoint::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses a `MatAnim` at `offset`.
+    fn parse_mat_anim(&self, offset: u32) -> PyResult<PyMatAnim> {
+        Ok(MatAnim::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses a `TexAnim` at `offset`.
+    fn parse_tex_anim(&self, offset: u32) -> PyResult<PyTexAnim> {
+        Ok(TexAnim::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses a `ShapeAnimJoint` at `offset`.
+    fn parse_shape_anim_joint(&self, offset: u32) -> PyResult<PyShapeAnimJoint> {
+        Ok(ShapeAnimJoint::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses a `ShapeAnimDObj` at `offset`.
+    fn parse_shape_anim_dobj(&self, offset: u32) -> PyResult<PyShapeAnimDObj> {
+        Ok(ShapeAnimDObj::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Parses a `ShapeAnim` at `offset`.
+    fn parse_shape_anim(&self, offset: u32) -> PyResult<PyShapeAnim> {
+        Ok(ShapeAnim::parse(&self.inner, offset).map_err(to_py_err)?.into())
+    }
+
+    /// Discovers top-level model `JObj` public roots (excluding `*_anim_joint`,
+    /// `*_matanim_joint`, and `*_shapeanim_joint`).
+    fn model_roots(&self) -> Vec<PyRootNode> {
+        find_model_roots(&self.inner)
+            .into_iter()
+            .map(|(name, data_offset)| PyRootNode {
+                name,
+                data_offset,
+                is_extern: false,
+            })
+            .collect()
+    }
+
     /// Returns `map_head` model-group root `JObj` offsets, if this archive has `map_head`.
     fn map_head_jobj_offsets(&self) -> PyResult<Vec<u32>> {
         let Some(head) = MapHead::find(&self.inner) else {
@@ -1448,40 +2575,76 @@ impl PyDatFile {
     }
 
     /// Decodes and triangulates a `PObj`'s display list and vertex attributes.
-    fn decode_pobj_mesh(&self, pobj: &PyPObj) -> PyResult<PyDecodedMesh> {
+    ///
+    /// By default (`keep_degenerate=False`), zero-area `GX_TRIANGLESTRIP` restart-stitching
+    /// triangles are stripped. Pass `keep_degenerate=True` to preserve raw triangulated output.
+    #[pyo3(signature = (pobj, keep_degenerate=false))]
+    fn decode_pobj_mesh(&self, pobj: &PyPObj, keep_degenerate: bool) -> PyResult<PyDecodedMesh> {
         let Some(dl_off) = pobj.inner.display_list_offset else {
             return Ok(PyDecodedMesh {
                 positions: Vec::new(),
                 normals: Vec::new(),
                 tex_coords_0: Vec::new(),
+                tex_coords_1: Vec::new(),
+                tex_coord_mask: 0,
                 colors_0: Vec::new(),
+                has_color0: false,
+                colors_1: Vec::new(),
+                has_color1: false,
                 pn_mtx_indices: Vec::new(),
+                envelope_indices: Vec::new(),
                 triangles: Vec::new(),
+                all_tex_coords: std::array::from_fn(|_| Vec::new()),
             });
         };
         let byte_len = usize::from(pobj.inner.n_display) * 32;
         let groups = decode_display_list(&self.inner, dl_off, byte_len, &pobj.inner.attributes).map_err(to_py_err)?;
-        let decoded = decode_primitives(&self.inner, &pobj.inner.attributes, &groups);
-        let mut positions = Vec::with_capacity(decoded.vertices.len());
-        let mut normals = Vec::with_capacity(decoded.vertices.len());
-        let mut tex_coords_0 = Vec::with_capacity(decoded.vertices.len());
-        let mut colors_0 = Vec::with_capacity(decoded.vertices.len());
-        let mut pn_mtx_indices = Vec::with_capacity(decoded.vertices.len());
+        let mut decoded = decode_primitives(&self.inner, &pobj.inner.attributes, &groups);
+        if !keep_degenerate {
+            decoded.strip_degenerate_triangles();
+        }
+        let n = decoded.vertices.len();
+        let mut positions = Vec::with_capacity(n);
+        let mut normals = Vec::with_capacity(n);
+        let mut all_tex_coords: [Vec<(f32, f32)>; 8] = std::array::from_fn(|_| Vec::with_capacity(n));
+        let mut tex_coord_mask = 0u8;
+        let mut colors_0 = Vec::with_capacity(n);
+        let mut has_color0 = false;
+        let mut colors_1 = Vec::with_capacity(n);
+        let mut has_color1 = false;
+        let mut pn_mtx_indices = Vec::with_capacity(n);
+        let mut envelope_indices = Vec::with_capacity(n);
         for v in decoded.vertices {
             positions.push((v.position[0], v.position[1], v.position[2]));
             normals.push((v.normal[0], v.normal[1], v.normal[2]));
-            tex_coords_0.push((v.tex_coords[0][0], v.tex_coords[0][1]));
+            tex_coord_mask |= v.tex_coord_mask;
+            for set in 0..8 {
+                all_tex_coords[set].push((v.tex_coords[set][0], v.tex_coords[set][1]));
+            }
             colors_0.push((v.color0[0], v.color0[1], v.color0[2], v.color0[3]));
+            has_color0 |= v.has_color0;
+            colors_1.push((v.color1[0], v.color1[1], v.color1[2], v.color1[3]));
+            has_color1 |= v.has_color1;
             pn_mtx_indices.push(v.pn_mtx_idx);
+            envelope_indices.push(v.pn_mtx_idx / 3);
         }
+        let tex_coords_0 = all_tex_coords[0].clone();
+        let tex_coords_1 = all_tex_coords[1].clone();
         let triangles = decoded.triangles.into_iter().map(|t| (t[0], t[1], t[2])).collect();
         Ok(PyDecodedMesh {
             positions,
             normals,
             tex_coords_0,
+            tex_coords_1,
+            tex_coord_mask,
             colors_0,
+            has_color0,
+            colors_1,
+            has_color1,
             pn_mtx_indices,
+            envelope_indices,
             triangles,
+            all_tex_coords,
         })
     }
 
@@ -1582,14 +2745,50 @@ impl PyBlockGraph {
         Ok(())
     }
 
+    /// Removes any ordinary relocation inside `block_id` at `offset` and zeroes its 4-byte slot.
+    fn clear_reloc(&mut self, block_id: usize, offset: u32) -> PyResult<bool> {
+        if self.inner.block(BlockId(block_id)).is_none() {
+            return Err(PyValueError::new_err("invalid block_id"));
+        }
+        Ok(self.inner.clear_reloc(BlockId(block_id), offset))
+    }
+
+    /// Sets or clears the `pin_to_prev` contiguous-layout flag on `block_id`.
+    fn set_pin_to_prev(&mut self, block_id: usize, pinned: bool) -> PyResult<()> {
+        if !self.inner.set_pin_to_prev(BlockId(block_id), pinned) {
+            return Err(PyValueError::new_err("invalid block_id"));
+        }
+        Ok(())
+    }
+
     /// Opt-in garbage collection of blocks unreachable from roots and extern chains.
     fn gc_unreachable(&mut self) -> usize {
         self.inner.gc_unreachable()
     }
 
-    /// Opt-in exact-byte deduplication of identical leaf data blocks.
+    /// Opt-in exact-byte deduplication of identical newly added leaf data blocks.
     fn deduplicate_buffers(&mut self) -> usize {
         self.inner.deduplicate_buffers()
+    }
+
+    /// Updates an `ImageDesc` (`width`, `height`, `format`, `mipmap=0`) and points its `data_ptr` at `texel_block`.
+    fn point_image_desc(
+        &mut self,
+        image_desc_offset: u32,
+        width: u16,
+        height: u16,
+        format: TextureFormatArg,
+        texel_block: usize,
+    ) -> PyResult<()> {
+        rust_point_image_desc(
+            &mut self.inner,
+            image_desc_offset,
+            width,
+            height,
+            format.resolve()?,
+            BlockId(texel_block),
+        )
+        .map_err(to_py_err)
     }
 
     /// Replaces an `ImageDesc`'s texel buffer (and optional `TlutDesc`) with newly encoded RGBA8 pixels.
@@ -1601,14 +2800,14 @@ impl PyBlockGraph {
         rgba: &[u8],
         width: u16,
         height: u16,
-        format: PyTextureFormat,
+        format: TextureFormatArg,
         tlut_desc_offset: Option<u32>,
-        palette_format: Option<PyPaletteFormat>,
+        palette_format: Option<PaletteFormatArg>,
     ) -> PyResult<usize> {
         let pal = match (tlut_desc_offset, palette_format) {
             (Some(off), Some(fmt)) => ImagePalette::Rebuild {
                 tlut_desc_offset: off,
-                format: fmt.into(),
+                format: fmt.resolve()?,
                 max_colors: None,
             },
             (None, None) => ImagePalette::None,
@@ -1624,11 +2823,69 @@ impl PyBlockGraph {
             rgba,
             width,
             height,
-            format.into(),
+            format.resolve()?,
             pal,
         )
         .map_err(to_py_err)?;
         Ok(res.texel_block.0)
+    }
+
+    /// Replaces the shared texel buffer of multiple `ImageDesc` descriptors with one newly encoded buffer.
+    #[pyo3(signature = (image_desc_offsets, rgba, width, height, format, tlut_desc_offset=None, palette_format=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn replace_images(
+        &mut self,
+        image_desc_offsets: Vec<u32>,
+        rgba: &[u8],
+        width: u16,
+        height: u16,
+        format: TextureFormatArg,
+        tlut_desc_offset: Option<u32>,
+        palette_format: Option<PaletteFormatArg>,
+    ) -> PyResult<usize> {
+        let pal = match (tlut_desc_offset, palette_format) {
+            (Some(off), Some(fmt)) => ImagePalette::Rebuild {
+                tlut_desc_offset: off,
+                format: fmt.resolve()?,
+                max_colors: None,
+            },
+            (None, None) => ImagePalette::None,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "tlut_desc_offset and palette_format must both be supplied or both omitted",
+                ));
+            }
+        };
+        let res = rust_replace_images(
+            &mut self.inner,
+            &image_desc_offsets,
+            rgba,
+            width,
+            height,
+            format.resolve()?,
+            pal,
+        )
+        .map_err(to_py_err)?;
+        Ok(res.texel_block.0)
+    }
+
+    /// Replaces a `TlutDesc`'s palette entries with `colors` (`[(r, g, b, a), ...]`) encoded in `format`.
+    fn replace_palette(
+        &mut self,
+        tlut_desc_offset: u32,
+        colors: Vec<(u8, u8, u8, u8)>,
+        format: PaletteFormatArg,
+    ) -> PyResult<usize> {
+        let rgba: Vec<[u8; 4]> = colors.into_iter().map(|(r, g, b, a)| [r, g, b, a]).collect();
+        let blk =
+            rust_replace_palette(&mut self.inner, tlut_desc_offset, &rgba, format.resolve()?).map_err(to_py_err)?;
+        Ok(blk.0)
+    }
+
+    /// Replaces a particle texture bank (`map_texg` / `EffectDataTable::tex_bank`) block.
+    fn replace_tex_bank(&mut self, tex_bank_offset: u32, bank: &PyTexGraphicBank) -> PyResult<usize> {
+        let blk = rust_replace_tex_bank(&mut self.inner, tex_bank_offset, &bank.inner).map_err(to_py_err)?;
+        Ok(blk.0)
     }
 
     /// Updates a `JObj`'s rest transform `(rotation, scale, translation)`.
@@ -1649,6 +2906,36 @@ impl PyBlockGraph {
         .map_err(to_py_err)
     }
 
+    /// Sets or clears a `JObj`'s `DObj` pointer (`+0x10`).
+    fn set_jobj_dobj(&mut self, jobj_offset: u32, dobj_block: Option<usize>) -> PyResult<()> {
+        set_jobj_dobj(&mut self.inner, jobj_offset, dobj_block.map(BlockId)).map_err(to_py_err)
+    }
+
+    /// Sets or clears a `DObj`'s `next` pointer (`+0x04`).
+    fn set_dobj_next(&mut self, dobj_offset: u32, next_block: Option<usize>) -> PyResult<()> {
+        set_dobj_next(&mut self.inner, dobj_offset, next_block.map(BlockId)).map_err(to_py_err)
+    }
+
+    /// Sets or clears a `DObj`'s `MObj` pointer (`+0x08`).
+    fn set_dobj_mobj(&mut self, dobj_offset: u32, mobj_block: Option<usize>) -> PyResult<()> {
+        set_dobj_mobj(&mut self.inner, dobj_offset, mobj_block.map(BlockId)).map_err(to_py_err)
+    }
+
+    /// Sets or clears a `DObj`'s `PObj` pointer (`+0x0C`).
+    fn set_dobj_pobj(&mut self, dobj_offset: u32, pobj_block: Option<usize>) -> PyResult<()> {
+        set_dobj_pobj(&mut self.inner, dobj_offset, pobj_block.map(BlockId)).map_err(to_py_err)
+    }
+
+    /// Sets or clears an `MObj`'s `TObj` pointer (`+0x08`).
+    fn set_mobj_tobj(&mut self, mobj_offset: u32, tobj_block: Option<usize>) -> PyResult<()> {
+        set_mobj_tobj(&mut self.inner, mobj_offset, tobj_block.map(BlockId)).map_err(to_py_err)
+    }
+
+    /// Sets or clears a `TObj`'s `next` pointer (`+0x04`).
+    fn set_tobj_next(&mut self, tobj_offset: u32, next_block: Option<usize>) -> PyResult<()> {
+        set_tobj_next(&mut self.inner, tobj_offset, next_block.map(BlockId)).map_err(to_py_err)
+    }
+
     /// Updates an `HSD_Material`'s colors, alpha, and shininess.
     fn set_material_colors(&mut self, material_offset: u32, material: &PyMaterial) -> PyResult<()> {
         set_material_colors(&mut self.inner, material_offset, &material.into()).map_err(to_py_err)
@@ -1659,6 +2946,16 @@ impl PyBlockGraph {
         add_material(&mut self.inner, &material.into()).0
     }
 
+    /// Appends a new `HSD_PEDesc` block and returns its `block_id`.
+    fn add_pe_desc(&mut self, pe: &PyPEDesc) -> usize {
+        add_pe_desc(&mut self.inner, &pe.into()).0
+    }
+
+    /// Appends a new `HSD_TObjTevDesc` block and returns its `block_id`.
+    fn add_tobj_tev_desc(&mut self, tev: &PyTObjTevDesc) -> usize {
+        add_tobj_tev_desc(&mut self.inner, &tev.into()).0
+    }
+
     /// Appends a new `HSD_ImageDesc` (and optional `HSD_TlutDesc`) and returns `(image_block, tlut_block)`.
     #[pyo3(signature = (rgba, width, height, format, palette_format=None))]
     fn add_image(
@@ -1666,23 +2963,17 @@ impl PyBlockGraph {
         rgba: &[u8],
         width: u16,
         height: u16,
-        format: PyTextureFormat,
-        palette_format: Option<PyPaletteFormat>,
+        format: TextureFormatArg,
+        palette_format: Option<PaletteFormatArg>,
     ) -> PyResult<(usize, Option<usize>)> {
-        let (img, tlut) = add_image(
-            &mut self.inner,
-            rgba,
-            width,
-            height,
-            format.into(),
-            palette_format.map(Into::into),
-        )
-        .map_err(to_py_err)?;
+        let pal_fmt = palette_format.map(PaletteFormatArg::resolve).transpose()?;
+        let (img, tlut) =
+            add_image(&mut self.inner, rgba, width, height, format.resolve()?, pal_fmt).map_err(to_py_err)?;
         Ok((img.0, tlut.map(|id| id.0)))
     }
 
     /// Appends a new `HSD_TObjDesc` block and returns its `block_id`.
-    #[pyo3(signature = (tex_map_id, tex_gen_src, wrap_s, wrap_t, flags, blending, image_block=None, tlut_block=None, next_block=None))]
+    #[pyo3(signature = (tex_map_id, tex_gen_src, wrap_s, wrap_t, flags, blending, image_block=None, tlut_block=None, next_block=None, rotation=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0), translation=(0.0, 0.0, 0.0), repeat_s=1, repeat_t=1, mag_filter=1, lod_block=None, tev_block=None))]
     #[allow(clippy::too_many_arguments)]
     fn add_tobj(
         &mut self,
@@ -1695,6 +2986,14 @@ impl PyBlockGraph {
         image_block: Option<usize>,
         tlut_block: Option<usize>,
         next_block: Option<usize>,
+        rotation: (f32, f32, f32),
+        scale: (f32, f32, f32),
+        translation: (f32, f32, f32),
+        repeat_s: u8,
+        repeat_t: u8,
+        mag_filter: u32,
+        lod_block: Option<usize>,
+        tev_block: Option<usize>,
     ) -> usize {
         add_tobj(
             &mut self.inner,
@@ -1702,13 +3001,20 @@ impl PyBlockGraph {
                 next: next_block.map(BlockId),
                 tex_map_id,
                 tex_gen_src,
+                rotation: [rotation.0, rotation.1, rotation.2],
+                scale: [scale.0, scale.1, scale.2],
+                translation: [translation.0, translation.1, translation.2],
                 wrap_s,
                 wrap_t,
+                repeat_s,
+                repeat_t,
                 flags,
                 blending,
+                mag_filter,
                 image: image_block.map(BlockId),
                 tlut: tlut_block.map(BlockId),
-                ..Default::default()
+                lod_desc: lod_block.map(BlockId),
+                tev_desc: tev_block.map(BlockId),
             },
         )
         .0
@@ -1783,7 +3089,8 @@ impl PyBlockGraph {
 
     /// Encodes a mesh into 32-byte-aligned GX vertex buffers, display list, envelopes, and `HSD_PObjDesc`.
     ///
-    /// `envelopes` is a list of envelopes where each envelope is a list of `(joint_block_id, weight)` pairs.
+    /// `envelopes` is a list of envelopes where each envelope is a list of `(joint_block_id, weight)` pairs
+    /// (at most 10 envelopes; use [`build_pobj_chain`] to split meshes with >10 envelopes automatically).
     #[pyo3(signature = (vertices, triangles, envelopes=None, bind_joint=None, cull_flags=0x8000, next_pobj=None))]
     fn build_pobj(
         &mut self,
@@ -1795,16 +3102,7 @@ impl PyBlockGraph {
         next_pobj: Option<usize>,
     ) -> PyResult<usize> {
         let input = MeshInput {
-            vertices: vertices
-                .into_iter()
-                .map(|v| MeshVertex {
-                    position: [v.position.0, v.position.1, v.position.2],
-                    normal: v.normal.map(|n| [n.0, n.1, n.2]),
-                    tex0: v.tex0.map(|t| [t.0, t.1]),
-                    color0: v.color0.map(|c| [c.0, c.1, c.2, c.3]),
-                    envelope_index: v.envelope_index,
-                })
-                .collect(),
+            vertices: vertices.into_iter().map(Into::into).collect(),
             triangles: triangles.into_iter().map(|t| [t.0, t.1, t.2]).collect(),
             envelopes: envelopes
                 .unwrap_or_default()
@@ -1820,6 +3118,38 @@ impl PyBlockGraph {
             next_pobj: next_pobj.map(BlockId),
         };
         let id = build_pobj(&mut self.inner, &input, &opts).map_err(to_py_err)?;
+        Ok(id.0)
+    }
+
+    /// Encodes a mesh into one or more linked `HSD_PObjDesc` blocks, automatically splitting
+    /// across linked `PObj`s when `len(envelopes) > 10`. Returns the head `PObj` block ID.
+    #[pyo3(signature = (vertices, triangles, envelopes=None, bind_joint=None, cull_flags=0x8000, next_pobj=None))]
+    fn build_pobj_chain(
+        &mut self,
+        vertices: Vec<PyMeshVertex>,
+        triangles: Vec<(usize, usize, usize)>,
+        envelopes: Option<Vec<Vec<(usize, f32)>>>,
+        bind_joint: Option<usize>,
+        cull_flags: u16,
+        next_pobj: Option<usize>,
+    ) -> PyResult<usize> {
+        let input = MeshInput {
+            vertices: vertices.into_iter().map(Into::into).collect(),
+            triangles: triangles.into_iter().map(|t| [t.0, t.1, t.2]).collect(),
+            envelopes: envelopes
+                .unwrap_or_default()
+                .into_iter()
+                .map(|weights| EnvelopeSpec {
+                    weights: weights.into_iter().map(|(b, w)| (BlockId(b), w)).collect(),
+                })
+                .collect(),
+            bind_joint: bind_joint.map(BlockId),
+        };
+        let opts = PObjBuildOptions {
+            cull_flags,
+            next_pobj: next_pobj.map(BlockId),
+        };
+        let id = build_pobj_chain(&mut self.inner, &input, &opts).map_err(to_py_err)?;
         Ok(id.0)
     }
 
@@ -1860,14 +3190,23 @@ fn _tgg_hsd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyInterpolation>()?;
     m.add_class::<PySafetyVerdictKind>()?;
     m.add_class::<PySafetyVerdict>()?;
+    m.add_class::<PyFingerprintBundle>()?;
+    m.add_class::<PyPObjType>()?;
+    m.add_class::<PyPObjFlags>()?;
+    m.add_class::<PyJObjFlags>()?;
+    m.add_class::<PyMObjRenderFlags>()?;
+    m.add_class::<PyTObjFlags>()?;
+    m.add_class::<PyWrapMode>()?;
     m.add_class::<PyRootNode>()?;
     m.add_class::<PyRootEntry>()?;
     m.add_class::<PyJObj>()?;
     m.add_class::<PyDObj>()?;
     m.add_class::<PyMaterial>()?;
+    m.add_class::<PyPEDesc>()?;
     m.add_class::<PyMObj>()?;
     m.add_class::<PyImageDesc>()?;
     m.add_class::<PyTlutDesc>()?;
+    m.add_class::<PyTObjTevDesc>()?;
     m.add_class::<PyTObj>()?;
     m.add_class::<PyEnvelopeWeight>()?;
     m.add_class::<PyEnvelopeEntry>()?;
@@ -1882,6 +3221,13 @@ fn _tgg_hsd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEncodedFObj>()?;
     m.add_class::<PyAObj>()?;
     m.add_class::<PyFObj>()?;
+    m.add_class::<PyAnimJoint>()?;
+    m.add_class::<PyMatAnimJoint>()?;
+    m.add_class::<PyMatAnim>()?;
+    m.add_class::<PyTexAnim>()?;
+    m.add_class::<PyShapeAnimJoint>()?;
+    m.add_class::<PyShapeAnimDObj>()?;
+    m.add_class::<PyShapeAnim>()?;
     m.add_class::<PyFigaTrack>()?;
     m.add_class::<PyFigaTree>()?;
     m.add_class::<PyTexGraphicBank>()?;
