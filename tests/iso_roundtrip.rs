@@ -387,3 +387,87 @@ fn replace_fox_texture_resizes_and_stays_mep1_cosmetic() {
          MEP-1 Cosmetic=true, decoded {total_prim_groups} Fox display-list primitive groups"
     );
 }
+
+#[cfg(feature = "safety")]
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn replace_battlefield_stage_texture_stays_mep1_cosmetic() {
+    use tgg_hsd::gx::TextureFormat;
+    use tgg_hsd::hsd::{DObj, JObj, MObj, MapHead, TObj, replace_image, set_jobj_transform};
+    use tgg_hsd::safety::{SafetyVerdict, check_archive};
+
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let (_, offset, size) = list_iso_files(&mut file)
+        .into_iter()
+        .find(|(n, _, _)| n == "GrNBa.dat")
+        .expect("GrNBa.dat in ISO");
+    let mut vanilla = vec![0u8; size];
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.read_exact(&mut vanilla).unwrap();
+
+    let dat = DatFile::parse(&vanilla).unwrap();
+    let map_head = MapHead::find(&dat).expect("GrNBa has map_head");
+    let groups = map_head.model_groups().unwrap();
+
+    // Find the first stage model JObj + ImageDesc.
+    let mut first_joint: Option<u32> = None;
+    let mut first_image_desc: Option<u32> = None;
+    for g in groups {
+        let Some(root_j) = g.root().unwrap() else {
+            continue;
+        };
+        if first_joint.is_none() {
+            first_joint = Some(root_j);
+        }
+        let mut stack = vec![root_j];
+        while let Some(j_off) = stack.pop() {
+            let jobj = JObj::parse(&dat, j_off).unwrap();
+            if let Some(c) = jobj.child_ptr {
+                stack.push(c);
+            }
+            if let Some(n) = jobj.next_ptr {
+                stack.push(n);
+            }
+            let mut d_cur = jobj.dobj_ptr;
+            while let Some(d_off) = d_cur {
+                let dobj = DObj::parse(&dat, d_off).unwrap();
+                if first_image_desc.is_none()
+                    && let Some(m_off) = dobj.mobj_ptr
+                {
+                    let mobj = MObj::parse(&dat, m_off).unwrap();
+                    if let Some(t_off) = mobj.tobj_ptr {
+                        let tobj = TObj::parse(&dat, t_off).unwrap();
+                        if tobj.image_ptr.is_some() {
+                            first_image_desc = tobj.image_ptr;
+                        }
+                    }
+                }
+                d_cur = dobj.next_ptr;
+            }
+        }
+    }
+    let img_desc_off = first_image_desc.expect("GrNBa has at least one ImageDesc");
+    let joint_off = first_joint.expect("GrNBa has at least one stage JObj");
+
+    // 1. Replace a stage texture with a 64x64 CMPR texture -> MUST stay MEP-1 Cosmetic!
+    let mut graph = BlockGraph::from_dat(&dat).unwrap();
+    let rgba: Vec<u8> = [32u8, 128, 255, 255].repeat(64 * 64);
+    replace_image(&mut graph, img_desc_off, &rgba, 64, 64, TextureFormat::Cmpr, None).unwrap();
+    let modded = graph.to_bytes().unwrap();
+    assert_eq!(check_archive(&vanilla, &modded), SafetyVerdict::Cosmetic);
+
+    // 2. Mutating a stage JObj transform -> MUST fail as Gameplay!
+    let mut bad_graph = BlockGraph::from_dat(&dat).unwrap();
+    set_jobj_transform(&mut bad_graph, joint_off, [0.0; 3], [1.0; 3], [10.0, 0.0, 0.0]).unwrap();
+    let bad_stage = bad_graph.to_bytes().unwrap();
+    assert!(matches!(
+        check_archive(&vanilla, &bad_stage),
+        SafetyVerdict::Gameplay { .. }
+    ));
+
+    eprintln!(
+        "iso_stage: replaced GrNBa ImageDesc@{img_desc_off:#x} -> 64x64 CMPR (Cosmetic=true) + \
+         rejected JObj@{joint_off:#x} transform edit"
+    );
+}

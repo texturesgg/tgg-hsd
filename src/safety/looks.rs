@@ -3,13 +3,16 @@
 //!
 //! Walks both archives from their public roots, pairing objects one-to-one.
 //! Everything must match byte-for-byte (with pointer-following and external
-//! symbol equality) except known draw-only roots, `HSD_Joint` meshes/render
-//! flags, and particle texture bank pixel/palette payloads. Anything
-//! unrecognized fails closed as [`SafetyVerdict::Gameplay`].
+//! symbol equality) except known draw-only roots/subtrees (`_image`, `_tlut`,
+//! `_matanim_joint`, `_shapeanim_joint`, `map_plit`, stage lights/fog/material
+//! animations), `HSD_Joint` meshes/render flags, and particle texture bank
+//! pixel/palette payloads. Anything unrecognized fails closed as
+//! [`SafetyVerdict::Gameplay`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::DatFile;
+use crate::hsd::map_head::{GENERAL_POINTS_SIZE, MODEL_GROUP_SIZE, MapHead};
 use crate::raw::reader::read_u32_at;
 use crate::safety::SafetyVerdict;
 use crate::safety::costume::{JOBJ_PTCL, JOBJ_SPLINE, RENDER_FLAGS};
@@ -17,11 +20,17 @@ use crate::safety::costume::{JOBJ_PTCL, JOBJ_SPLINE, RENDER_FLAGS};
 /// Root suffixes whose subtrees only affect rendering.
 const DRAW_ROOTS: &[&str] = &["_image", "_tlut", "_tlut_desc", "_matanim_joint", "_shapeanim_joint"];
 
+/// Exact root names whose subtrees only affect rendering.
+const EXACT_DRAW_ROOTS: &[&str] = &["map_plit"];
+
 const JOINT_ROOT: &str = "_joint";
 const STAGE_TEX_BANK: &str = "map_texg";
 const EFFECT_TABLE: &str = "DataTable";
 const EFFECT_TEX_BANK_OFFSET: u32 = 4;
+const EFFECT_DESC_BASE_OFFSET: u32 = 8;
+const EFFECT_DESC_SIZE: u32 = 0x14;
 
+const MAP_HEAD_SIZE: u32 = 0x30;
 const JOINT_SIZE: u32 = 0x40;
 const JOINT_FLAGS: u32 = 4;
 const JOINT_CHILD: u32 = 8;
@@ -36,6 +45,10 @@ pub fn check(vanilla: &[u8], modded: &[u8]) -> SafetyVerdict {
         Ok(()) => SafetyVerdict::Cosmetic,
         Err((reason, path)) => SafetyVerdict::Gameplay { reason, path },
     }
+}
+
+fn is_draw_root(name: &str) -> bool {
+    EXACT_DRAW_ROOTS.contains(&name) || DRAW_ROOTS.iter().any(|suffix| name.ends_with(suffix))
 }
 
 fn compare(vanilla: &[u8], modded: &[u8]) -> Result<(), (String, Option<String>)> {
@@ -67,7 +80,7 @@ fn compare(vanilla: &[u8], modded: &[u8]) -> Result<(), (String, Option<String>)
         stack: Vec::new(),
     };
     for ((root, at), (_, bt)) in ra.iter().zip(&rb) {
-        if DRAW_ROOTS.iter().any(|suffix| root.ends_with(suffix)) {
+        if is_draw_root(root) {
             continue;
         }
         cmp.stack.push((*at, *bt, root.clone()));
@@ -88,7 +101,9 @@ struct Side<'a> {
     externs: BTreeMap<u32, String>,
     bounds: BTreeSet<u32>,
     joints: HashSet<u32>,
+    draw_objects: HashSet<u32>,
     tex_banks: HashSet<u32>,
+    known_sizes: HashMap<u32, u32>,
 }
 
 impl<'a> Side<'a> {
@@ -124,25 +139,129 @@ impl<'a> Side<'a> {
         }
         bounds.insert(data.len() as u32);
 
-        // Identify known HSD_Joint roots and particle texture banks.
         let mut joints = HashSet::new();
         let mut joint_queue = Vec::new();
+        let mut draw_objects = HashSet::new();
         let mut tex_banks = HashSet::new();
+        let mut known_sizes = HashMap::new();
 
+        // 1. Classify known top-level roots.
         for root in &dat.roots {
-            if root.name.ends_with(JOINT_ROOT) && !DRAW_ROOTS.iter().any(|s| root.name.ends_with(s)) {
+            if is_draw_root(&root.name) {
+                draw_objects.insert(root.data_offset);
+            } else if root.name.ends_with(JOINT_ROOT) {
                 joint_queue.push(root.data_offset);
             } else if root.name == STAGE_TEX_BANK {
                 tex_banks.insert(root.data_offset);
-            } else if root.name.ends_with(EFFECT_TABLE)
-                && relocs.contains(&(root.data_offset + EFFECT_TEX_BANK_OFFSET))
-                && let Some(t) = read_u32_at(data, (root.data_offset + EFFECT_TEX_BANK_OFFSET) as usize)
-            {
-                tex_banks.insert(t);
+            } else if root.name.ends_with(EFFECT_TABLE) {
+                if relocs.contains(&(root.data_offset + EFFECT_TEX_BANK_OFFSET))
+                    && let Some(t) = read_u32_at(data, (root.data_offset + EFFECT_TEX_BANK_OFFSET) as usize)
+                {
+                    tex_banks.insert(t);
+                }
+                // Walk embedded 0x14-byte EF_EffectDesc entries inside the EffectDataTable block.
+                let next_bound = bounds
+                    .range(root.data_offset + 1..)
+                    .next()
+                    .copied()
+                    .unwrap_or(data.len() as u32);
+                let mut cur = root.data_offset.saturating_add(EFFECT_DESC_BASE_OFFSET);
+                while cur.saturating_add(EFFECT_DESC_SIZE) <= next_bound {
+                    if relocs.contains(&(cur + 0x04))
+                        && let Some(j) = read_u32_at(data, (cur + 0x04) as usize)
+                    {
+                        joint_queue.push(j);
+                    }
+                    for draw_field in [0x0C_u32, 0x10] {
+                        if relocs.contains(&(cur + draw_field))
+                            && let Some(d) = read_u32_at(data, (cur + draw_field) as usize)
+                        {
+                            draw_objects.insert(d);
+                        }
+                    }
+                    cur = cur.saturating_add(EFFECT_DESC_SIZE);
+                }
             }
         }
 
-        // Recursively mark child/next joints reachable from *_joint roots.
+        // 2. Classify stage `map_head` model groups, general points, lights, fog, and shadow materials.
+        if let Some(map_head) = MapHead::find(dat) {
+            if let Some(root) = dat.roots.iter().find(|r| r.name == "map_head") {
+                let mh = root.data_offset;
+                if (mh as usize).saturating_add(MAP_HEAD_SIZE as usize) <= data.len() {
+                    known_sizes.insert(mh, MAP_HEAD_SIZE);
+                    // Shadow-receiving material list (+0x28: MObj**, +0x2C: count).
+                    if relocs.contains(&(mh + 0x28))
+                        && let (Some(mobj_list), Some(mobj_count)) = (
+                            read_u32_at(data, (mh + 0x28) as usize),
+                            read_u32_at(data, (mh + 0x2C) as usize),
+                        )
+                    {
+                        for i in 0..mobj_count.min(4096) {
+                            let site = mobj_list.saturating_add(i.saturating_mul(4));
+                            if relocs.contains(&site)
+                                && let Some(mobj) = read_u32_at(data, site as usize)
+                            {
+                                draw_objects.insert(mobj);
+                            }
+                        }
+                    }
+                    // Light overrides (+0x18) and ground shadows (+0x20): first word of each 8-byte entry is draw-only.
+                    for (ptr_off, count_off) in [(0x18_u32, 0x1C_u32), (0x20, 0x24)] {
+                        if relocs.contains(&(mh + ptr_off))
+                            && let (Some(arr), Some(cnt)) = (
+                                read_u32_at(data, (mh + ptr_off) as usize),
+                                read_u32_at(data, (mh + count_off) as usize),
+                            )
+                        {
+                            let next_b = bounds.range(arr + 1..).next().copied().unwrap_or(data.len() as u32);
+                            let avail = next_b.saturating_sub(arr) / 8;
+                            for i in 0..cnt.min(avail).min(4096) {
+                                let site = arr.saturating_add(i.saturating_mul(8));
+                                if relocs.contains(&site)
+                                    && let Some(target) = read_u32_at(data, site as usize)
+                                {
+                                    draw_objects.insert(target);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Ok(points) = map_head.general_points() {
+                if let Some(root) = dat.roots.iter().find(|r| r.name == "map_head")
+                    && relocs.contains(&root.data_offset)
+                    && let Some(tbl) = read_u32_at(data, root.data_offset as usize)
+                    && !points.is_empty()
+                {
+                    known_sizes.insert(tbl, (points.len() as u32).saturating_mul(GENERAL_POINTS_SIZE));
+                }
+                for gp in points {
+                    if let Some(j) = gp.joint {
+                        joint_queue.push(j);
+                    }
+                }
+            }
+
+            if let Ok(Some((tbl, count))) = map_head.model_group_table() {
+                known_sizes.insert(tbl, (count as u32).saturating_mul(MODEL_GROUP_SIZE));
+            }
+            if let Ok(groups) = map_head.model_groups() {
+                for g in groups {
+                    if let Ok(Some(j)) = g.root() {
+                        joint_queue.push(j);
+                    }
+                    for draw_ptr in [g.matanim_joint_bank(), g.shapeanim_joint_bank(), g.lights(), g.fog()] {
+                        if let Ok(Some(ptr)) = draw_ptr {
+                            draw_objects.insert(ptr);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Recursively mark child/next joints reachable from all discovered HSD_Joint roots.
         while let Some(j) = joint_queue.pop() {
             if (j as usize).saturating_add(JOINT_SIZE as usize) > data.len() || !joints.insert(j) {
                 continue;
@@ -163,7 +282,9 @@ impl<'a> Side<'a> {
             externs,
             bounds,
             joints,
+            draw_objects,
             tex_banks,
+            known_sizes,
         })
     }
 
@@ -182,6 +303,9 @@ impl<'a> Side<'a> {
     fn object_len(&self, at: u32) -> u32 {
         if self.joints.contains(&at) {
             return JOINT_SIZE;
+        }
+        if let Some(&len) = self.known_sizes.get(&at) {
+            return len;
         }
         let next = self.bounds.range(at + 1..).next().copied();
         next.unwrap_or(self.data.len() as u32).saturating_sub(at)
@@ -219,6 +343,14 @@ impl Compare<'_> {
         }
         if bank {
             return self.tex_bank(a, b);
+        }
+
+        let is_draw = self.a.draw_objects.contains(&a);
+        if is_draw != self.b.draw_objects.contains(&b) {
+            return Err("types".into());
+        }
+        if is_draw {
+            return Ok(());
         }
 
         let is_joint = self.a.joints.contains(&a);

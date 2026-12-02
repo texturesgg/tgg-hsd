@@ -32,5 +32,3 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --all-features --no-deps
-      - name: Package
-        run: cargo package --locked --allow-dirty
