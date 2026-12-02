@@ -299,7 +299,7 @@ impl<'a> Side<'a> {
                         }
                     }
                 }
-            } else if root.name.ends_with(EFFECT_TABLE) {
+            } else if root.name.starts_with("eff") && root.name.ends_with(EFFECT_TABLE) {
                 if relocs.contains(&(root.data_offset + EFFECT_TEX_BANK_OFFSET))
                     && let Some(t) = read_u32_at(data, (root.data_offset + EFFECT_TEX_BANK_OFFSET) as usize)
                 {
