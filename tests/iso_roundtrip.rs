@@ -295,3 +295,95 @@ fn parse_hsd_descriptors_and_decode_textures_across_melee_iso() {
          decoded {decoded_textures} GX textures"
     );
 }
+
+#[cfg(feature = "safety")]
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn replace_fox_texture_resizes_and_stays_mep1_cosmetic() {
+    use tgg_hsd::gx::TextureFormat;
+    use tgg_hsd::gx::display_list::decode_display_list;
+    use tgg_hsd::gx::texture::decode_image;
+    use tgg_hsd::hsd::{DObj, ImageDesc, JObj, MObj, PObj, TObj, replace_image};
+    use tgg_hsd::safety::{SafetyVerdict, check_costume};
+
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let (_, offset, size) = list_iso_files(&mut file)
+        .into_iter()
+        .find(|(n, _, _)| n == "PlFxNr.dat")
+        .expect("PlFxNr.dat in ISO");
+    let mut vanilla = vec![0u8; size];
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.read_exact(&mut vanilla).unwrap();
+
+    let dat = DatFile::parse(&vanilla).unwrap();
+    let root_off = dat
+        .roots
+        .iter()
+        .find(|r| r.name.ends_with("_joint") && !r.name.ends_with("_matanim_joint"))
+        .unwrap()
+        .data_offset;
+
+    // Walk Fox's JObj tree to find the first ImageDesc and decode all PObj display lists.
+    let mut first_image_desc: Option<u32> = None;
+    let mut total_prim_groups = 0usize;
+    let mut stack = vec![root_off];
+    while let Some(j_off) = stack.pop() {
+        let jobj = JObj::parse(&dat, j_off).unwrap();
+        if let Some(c) = jobj.child_ptr {
+            stack.push(c);
+        }
+        if let Some(n) = jobj.next_ptr {
+            stack.push(n);
+        }
+        let mut d_cur = jobj.dobj_ptr;
+        while let Some(d_off) = d_cur {
+            let dobj = DObj::parse(&dat, d_off).unwrap();
+            if first_image_desc.is_none()
+                && let Some(m_off) = dobj.mobj_ptr
+            {
+                let mobj = MObj::parse(&dat, m_off).unwrap();
+                if let Some(t_off) = mobj.tobj_ptr {
+                    let tobj = TObj::parse(&dat, t_off).unwrap();
+                    if tobj.image_ptr.is_some() {
+                        first_image_desc = tobj.image_ptr;
+                    }
+                }
+            }
+            let mut p_cur = dobj.pobj_ptr;
+            while let Some(p_off) = p_cur {
+                let pobj = PObj::parse(&dat, p_off).unwrap();
+                if let Some(dl_off) = pobj.display_list_offset {
+                    let groups = decode_display_list(&dat, dl_off, pobj.display_list_byte_len(), &pobj.attributes)
+                        .unwrap_or_else(|e| panic!("PlFxNr PObj@{p_off:#x} dl: {e}"));
+                    total_prim_groups += groups.len();
+                }
+                p_cur = pobj.next_ptr;
+            }
+            d_cur = dobj.next_ptr;
+        }
+    }
+    let img_desc_off = first_image_desc.expect("Fox has at least one ImageDesc");
+    assert!(total_prim_groups > 50, "expected >50 primitive groups in Fox");
+
+    // Replace that texture with a brand-new 64x64 CMPR texture via BlockGraph.
+    let mut graph = BlockGraph::from_dat(&dat).unwrap();
+    let rgba: Vec<u8> = [255u8, 64, 0, 255].repeat(64 * 64);
+    replace_image(&mut graph, img_desc_off, &rgba, 64, 64, TextureFormat::Cmpr, None).unwrap();
+    let modded = graph.to_bytes().unwrap();
+
+    // Must still be MEP-1 Tier A cosmetic-safe!
+    assert_eq!(check_costume(&vanilla, &modded), SafetyVerdict::Cosmetic);
+
+    // Re-parse and verify the resized 64x64 CMPR texture decodes cleanly.
+    let modded_dat = DatFile::parse(&modded).unwrap();
+    let new_img = ImageDesc::parse(&modded_dat, img_desc_off).unwrap();
+    assert_eq!((new_img.width, new_img.height), (64, 64));
+    assert_eq!(new_img.format, TextureFormat::Cmpr.to_gx());
+    let decoded = decode_image(&modded_dat, &new_img, None).unwrap();
+    assert_eq!(decoded.len(), 64 * 64 * 4);
+    eprintln!(
+        "iso_edit: replaced PlFxNr ImageDesc@{img_desc_off:#x} -> 64x64 CMPR, \
+         MEP-1 Cosmetic=true, decoded {total_prim_groups} Fox display-list primitive groups"
+    );
+}

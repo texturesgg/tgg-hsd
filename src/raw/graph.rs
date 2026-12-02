@@ -71,6 +71,8 @@ pub struct Block {
     pub pin_to_prev: bool,
     /// Ordinary relocated pointer fields inside `bytes`.
     pub relocs: Vec<Reloc>,
+    /// Original data-section offset when imported via [`BlockGraph::from_dat`], or `None` for newly added blocks.
+    pub original_offset: Option<u32>,
 }
 
 impl Block {
@@ -82,6 +84,21 @@ impl Block {
             align,
             pin_to_prev: false,
             relocs: Vec::new(),
+            original_offset: None,
+        }
+    }
+
+    /// Sets or replaces the ordinary relocation at `offset` within this block.
+    pub fn set_reloc(&mut self, offset: u32, target: BlockId, target_offset: u32) {
+        if let Some(existing) = self.relocs.iter_mut().find(|r| r.offset == offset) {
+            existing.target = target;
+            existing.target_offset = target_offset;
+        } else {
+            self.relocs.push(Reloc {
+                offset,
+                target,
+                target_offset,
+            });
         }
     }
 }
@@ -210,14 +227,18 @@ impl BlockGraph {
             let start = window[0];
             let end = window[1];
             block_starts.push(start);
-            blocks.push(Block::new(dat.data[start..end].to_vec(), 1));
+            let mut block = Block::new(dat.data[start..end].to_vec(), 1);
+            block.original_offset = u32::try_from(start).ok();
+            blocks.push(block);
         }
 
         // If any root or relocation targets `data_len` (one-past-end) or `data_len == 0`
         // with a reference to 0, append a 0-length sentinel block at `data_len`.
         if needs_eof_block {
             block_starts.push(data_len);
-            blocks.push(Block::new(Vec::new(), 1));
+            let mut block = Block::new(Vec::new(), 1);
+            block.original_offset = u32::try_from(data_len).ok();
+            blocks.push(block);
         }
 
         let locate_exact = |offset: usize| -> Option<(BlockId, u32)> {
@@ -317,6 +338,22 @@ impl BlockGraph {
     #[must_use]
     pub fn block_mut(&mut self, id: BlockId) -> Option<&mut Block> {
         self.blocks.get_mut(id.0)
+    }
+
+    /// Finds the `(BlockId, offset_in_block)` corresponding to an original data-section
+    /// offset from the [`DatFile`] this graph was imported from.
+    #[must_use]
+    pub fn locate_original_offset(&self, data_offset: u32) -> Option<(BlockId, u32)> {
+        for (idx, block) in self.blocks.iter().enumerate() {
+            let Some(start) = block.original_offset else {
+                continue;
+            };
+            let end = start.saturating_add(block.bytes.len() as u32);
+            if data_offset >= start && (data_offset < end || (data_offset == start && block.bytes.is_empty())) {
+                return Some((BlockId(idx), data_offset - start));
+            }
+        }
+        None
     }
 
     /// Serializes the graph into a complete HSD `.dat` byte vector.

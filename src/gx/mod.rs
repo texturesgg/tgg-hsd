@@ -1,5 +1,6 @@
 //! GameCube/Wii GX enums and texture decoding helpers over [`gx_texture`].
 
+pub mod display_list;
 pub mod texture;
 
 pub use gx_texture::{
