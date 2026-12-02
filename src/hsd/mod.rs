@@ -1,6 +1,8 @@
 //! Typed HAL HSD descriptor parsers and builders (`JObj`, `DObj`, `MObj`, `TObj`, `PObj`,
-//! `RObj`, `WObj`, `CObj`, `LObj`, `FogDesc`, `SceneDesc`, `MapHead`, `TexGraphicBank`).
+//! `RObj`, `WObj`, `CObj`, `LObj`, `FogDesc`, `SceneDesc`, `MapHead`, `TexGraphicBank`,
+//! and [`anim`] for `AObj`/`FObj`/`AnimJoint`/`MatAnimJoint`/`ShapeAnimJoint`/`FigaTree`/`PlXxAJ`).
 
+pub mod anim;
 pub mod cobj;
 pub mod dobj;
 pub mod edit;
@@ -17,6 +19,12 @@ pub mod tex_graphic;
 pub mod tobj;
 pub mod wobj;
 
+pub use anim::{
+    AObj, AjBankError, AjEntry, AjEntryLayout, AnimJoint, EncodedFObj, FObj, FObjError, FigaTrack, FigaTrackInput,
+    FigaTree, FigaTreeError, FighterAjBank, FracFormat, Interpolation, Keyframe, MatAnim, MatAnimJoint, RObjAnimJoint,
+    ShapeAnim, ShapeAnimDObj, ShapeAnimJoint, TexAnim, add_anim_joint, add_aobj, add_figa_tree, add_fobj,
+    decode_keyframes, encode_keyframes, evaluate_track,
+};
 pub use cobj::{CObj, CameraProjection};
 pub use dobj::DObj;
 pub use edit::{

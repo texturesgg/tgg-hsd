@@ -833,3 +833,180 @@ fn slice4_scene_descriptors_tex_bank_and_pobj_authoring_on_iso() {
         models.len()
     );
 }
+
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn slice5_animations_and_fighter_aj_banks_across_melee_iso() {
+    use std::collections::HashSet;
+    use tgg_hsd::hsd::anim::{
+        AObj, AnimJoint, FigaTree, FighterAjBank, MatAnim, MatAnimJoint, TexAnim, evaluate_track,
+    };
+
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let entries = list_iso_files(&mut file);
+
+    let mut aj_banks = 0usize;
+    let mut aj_entries = 0usize;
+    let mut figatrees = 0usize;
+    let mut figa_tracks = 0usize;
+    let mut figa_keys = 0usize;
+    let mut anim_joints = 0usize;
+    let mut mat_anim_joints = 0usize;
+    let mut fobj_tracks = 0usize;
+    let mut fobj_keys = 0usize;
+
+    for (name, offset, size) in &entries {
+        if !(name.ends_with(".dat") || name.ends_with(".usd")) {
+            continue;
+        }
+        let mut raw = vec![0u8; *size];
+        file.seek(SeekFrom::Start(*offset)).unwrap();
+        file.read_exact(&mut raw).unwrap();
+
+        // 1. Pl*AJ.dat fighter animation banks (non-HSD concatenated mini-DATs).
+        if name.starts_with("Pl") && name.ends_with("AJ.dat") {
+            let bank = FighterAjBank::parse(&raw).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!bank.entries.is_empty(), "{name} should have animations");
+            aj_banks += 1;
+            aj_entries += bank.entries.len();
+
+            for entry in &bank.entries {
+                let dat = DatFile::parse(&entry.data)
+                    .unwrap_or_else(|e| panic!("{name}::{} DatFile::parse: {e}", entry.symbol));
+                for root in &dat.roots {
+                    if root.name.ends_with("_figatree") {
+                        let tree = FigaTree::parse(&dat, root.data_offset)
+                            .unwrap_or_else(|e| panic!("{name}::{} FigaTree: {e}", root.name));
+                        figatrees += 1;
+                        figa_tracks += tree.tracks.len();
+                        for track in &tree.tracks {
+                            let keys = track
+                                .decode_keyframes(&dat)
+                                .unwrap_or_else(|e| panic!("{name}::{} track {}: {e}", root.name, track.track_type));
+                            if !keys.is_empty() {
+                                let _ = evaluate_track(&keys, tree.end_frame * 0.5);
+                            }
+                            figa_keys += keys.len();
+                        }
+                    }
+                }
+            }
+
+            // Verify bank rebuild produces a valid re-parseable Pl*AJ.dat with identical entry count.
+            if name == "PlFxAJ.dat" {
+                let (rebuilt, layout) = bank.to_bytes();
+                assert_eq!(layout.len(), bank.entries.len());
+                let reparsed = FighterAjBank::parse(&rebuilt).expect("reparse rebuilt PlFxAJ");
+                assert_eq!(reparsed.entries.len(), bank.entries.len());
+            }
+            continue;
+        }
+
+        // 2. Standard HSD archives: AnimJoint + MatAnimJoint + AObj + FObj.
+        let Ok(dat) = DatFile::parse(&raw) else {
+            continue;
+        };
+
+        let mut aj_stack: Vec<u32> = dat
+            .roots
+            .iter()
+            .filter(|r| r.name.ends_with("_animjoint"))
+            .map(|r| r.data_offset)
+            .collect();
+        let mut seen_aj = HashSet::new();
+        while let Some(off) = aj_stack.pop() {
+            if !seen_aj.insert(off) {
+                continue;
+            }
+            let node = AnimJoint::parse(&dat, off).unwrap_or_else(|e| panic!("{name} AnimJoint@{off:#x}: {e}"));
+            anim_joints += 1;
+            if let Some(a_off) = node.aobj_ptr {
+                let aobj = AObj::parse(&dat, a_off).unwrap_or_else(|e| panic!("{name} AObj@{a_off:#x}: {e}"));
+                for fobj in aobj.fobjs(&dat).unwrap() {
+                    let keys = fobj
+                        .decode_keyframes(&dat)
+                        .unwrap_or_else(|e| panic!("{name} FObj@{:#x}: {e}", fobj.offset));
+                    fobj_tracks += 1;
+                    fobj_keys += keys.len();
+                }
+            }
+            if let Some(c) = node.child_ptr {
+                aj_stack.push(c);
+            }
+            if let Some(n) = node.next_ptr {
+                aj_stack.push(n);
+            }
+        }
+
+        let mut maj_stack: Vec<u32> = dat
+            .roots
+            .iter()
+            .filter(|r| r.name.ends_with("_matanim_joint"))
+            .map(|r| r.data_offset)
+            .collect();
+        let mut seen_maj = HashSet::new();
+        while let Some(off) = maj_stack.pop() {
+            if !seen_maj.insert(off) {
+                continue;
+            }
+            let node = MatAnimJoint::parse(&dat, off).unwrap_or_else(|e| panic!("{name} MatAnimJoint@{off:#x}: {e}"));
+            mat_anim_joints += 1;
+            let mut ma_cur = node.mat_anim_ptr;
+            let mut seen_ma = HashSet::new();
+            while let Some(ma_off) = ma_cur {
+                if !seen_ma.insert(ma_off) {
+                    break;
+                }
+                let ma = MatAnim::parse(&dat, ma_off).unwrap_or_else(|e| panic!("{name} MatAnim@{ma_off:#x}: {e}"));
+                if let Some(a_off) = ma.aobj_ptr {
+                    let aobj = AObj::parse(&dat, a_off).unwrap();
+                    for fobj in aobj.fobjs(&dat).unwrap() {
+                        let keys = fobj.decode_keyframes(&dat).unwrap();
+                        fobj_tracks += 1;
+                        fobj_keys += keys.len();
+                    }
+                }
+                let mut ta_cur = ma.tex_anim_ptr;
+                let mut seen_ta = HashSet::new();
+                while let Some(ta_off) = ta_cur {
+                    if !seen_ta.insert(ta_off) {
+                        break;
+                    }
+                    let ta = TexAnim::parse(&dat, ta_off).unwrap();
+                    if let Some(a_off) = ta.aobj_ptr {
+                        let aobj = AObj::parse(&dat, a_off).unwrap();
+                        for fobj in aobj.fobjs(&dat).unwrap() {
+                            let keys = fobj.decode_keyframes(&dat).unwrap();
+                            fobj_tracks += 1;
+                            fobj_keys += keys.len();
+                        }
+                    }
+                    ta_cur = ta.next_ptr;
+                }
+                ma_cur = ma.next_ptr;
+            }
+            if let Some(c) = node.child_ptr {
+                maj_stack.push(c);
+            }
+            if let Some(n) = node.next_ptr {
+                maj_stack.push(n);
+            }
+        }
+    }
+
+    assert!(aj_banks >= 25, "expected >=25 fighter AJ banks, got {aj_banks}");
+    assert!(
+        figatrees > 5000,
+        "expected >5000 FigaTrees across Melee ISO, got {figatrees}"
+    );
+    assert!(
+        figa_keys > 100_000,
+        "expected >100k decoded FigaTree keys, got {figa_keys}"
+    );
+    eprintln!(
+        "iso_slice5: {aj_banks} Pl*AJ banks ({aj_entries} entries, {figatrees} FigaTrees, \
+         {figa_tracks} tracks, {figa_keys} keys) + {anim_joints} AnimJoints, {mat_anim_joints} MatAnimJoints \
+         ({fobj_tracks} FObjs, {fobj_keys} keys)"
+    );
+}
