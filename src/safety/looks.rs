@@ -18,12 +18,27 @@ use crate::safety::SafetyVerdict;
 use crate::safety::costume::{JOBJ_PTCL, JOBJ_SPLINE, RENDER_FLAGS};
 
 /// Root suffixes whose subtrees only affect rendering.
-const DRAW_ROOTS: &[&str] = &["_image", "_tlut", "_tlut_desc", "_matanim_joint", "_shapeanim_joint"];
+const DRAW_ROOTS: &[&str] = &[
+    "_image",
+    "_tlut",
+    "_tlut_desc",
+    "_matanim_joint",
+    "_shapeanim_joint",
+    "_scene_lights",
+];
 
 /// Exact root names whose subtrees only affect rendering.
 const EXACT_DRAW_ROOTS: &[&str] = &["map_plit"];
 
+/// Exact root names whose payload is a null-terminated `DynamicModelDesc**` array
+/// (in-game HUD roots in `IfAll.dat` / `IfAll.usd`).
+const DYNAMIC_MODEL_LIST_ROOTS: &[&str] = &["Stc_scemdls", "Stc_rarwmdls", "lupe", "tdsce"];
+
 const JOINT_ROOT: &str = "_joint";
+const SCENE_DATA_ROOT: &str = "_scene_data";
+const SCENE_MODELS_ROOT: &str = "_scene_models";
+const QUAKE_MODEL_SET_ROOT: &str = "quake_model_set";
+const ITEMDATA_ROOT: &str = "itemdata";
 const STAGE_TEX_BANK: &str = "map_texg";
 const EFFECT_TABLE: &str = "DataTable";
 const EFFECT_TEX_BANK_OFFSET: u32 = 4;
@@ -31,6 +46,13 @@ const EFFECT_DESC_BASE_OFFSET: u32 = 8;
 const EFFECT_DESC_SIZE: u32 = 0x14;
 
 const MAP_HEAD_SIZE: u32 = 0x30;
+const SCENE_DESC_SIZE: u32 = 0x10;
+const SCENE_FOG_DESC_SIZE: u32 = 0x08;
+const DYNAMIC_MODEL_DESC_SIZE: u32 = 0x10;
+const GROUND_ITEM_DATA_SIZE: u32 = 0x08;
+const ARTICLE_SIZE: u32 = 0x18;
+const ITEM_STATE_DESC_SIZE: u32 = 0x10;
+const ITEM_MODEL_DESC_SIZE: u32 = 0x10;
 const JOINT_SIZE: u32 = 0x40;
 const JOINT_FLAGS: u32 = 4;
 const JOINT_CHILD: u32 = 8;
@@ -145,6 +167,48 @@ impl<'a> Side<'a> {
         let mut tex_banks = HashSet::new();
         let mut known_sizes = HashMap::new();
 
+        let classify_dynamic_model = |md: u32,
+                                      joint_queue: &mut Vec<u32>,
+                                      draw_objects: &mut HashSet<u32>,
+                                      known_sizes: &mut HashMap<u32, u32>| {
+            if (md as usize).saturating_add(DYNAMIC_MODEL_DESC_SIZE as usize) > data.len() {
+                return;
+            }
+            known_sizes.insert(md, DYNAMIC_MODEL_DESC_SIZE);
+            if relocs.contains(&md)
+                && let Some(j) = read_u32_at(data, md as usize)
+            {
+                joint_queue.push(j);
+            }
+            for draw_field in [0x08_u32, 0x0C] {
+                if relocs.contains(&(md + draw_field))
+                    && let Some(d) = read_u32_at(data, (md + draw_field) as usize)
+                {
+                    draw_objects.insert(d);
+                }
+            }
+        };
+
+        let classify_dynamic_model_list =
+            |arr: u32,
+             joint_queue: &mut Vec<u32>,
+             draw_objects: &mut HashSet<u32>,
+             known_sizes: &mut HashMap<u32, u32>| {
+                for i in 0..4096_u32 {
+                    let site = arr.saturating_add(i.saturating_mul(4));
+                    let Some(word) = read_u32_at(data, site as usize) else {
+                        break;
+                    };
+                    if word == 0 && !relocs.contains(&site) {
+                        known_sizes.insert(arr, (i + 1).saturating_mul(4));
+                        break;
+                    }
+                    if relocs.contains(&site) {
+                        classify_dynamic_model(word, joint_queue, draw_objects, known_sizes);
+                    }
+                }
+            };
+
         // 1. Classify known top-level roots.
         for root in &dat.roots {
             if is_draw_root(&root.name) {
@@ -153,6 +217,88 @@ impl<'a> Side<'a> {
                 joint_queue.push(root.data_offset);
             } else if root.name == STAGE_TEX_BANK {
                 tex_banks.insert(root.data_offset);
+            } else if root.name.ends_with(SCENE_DATA_ROOT) {
+                // SceneDesc: { models: DynamicModelDesc**, cameras, lights: LightList**, fogs: SceneFogDesc* }.
+                let sd = root.data_offset;
+                if (sd as usize).saturating_add(SCENE_DESC_SIZE as usize) <= data.len() {
+                    known_sizes.insert(sd, SCENE_DESC_SIZE);
+                    if relocs.contains(&sd)
+                        && let Some(models) = read_u32_at(data, sd as usize)
+                    {
+                        classify_dynamic_model_list(models, &mut joint_queue, &mut draw_objects, &mut known_sizes);
+                    }
+                    if relocs.contains(&(sd + 0x08))
+                        && let Some(lights) = read_u32_at(data, (sd + 0x08) as usize)
+                    {
+                        draw_objects.insert(lights);
+                    }
+                    if relocs.contains(&(sd + 0x0C))
+                        && let Some(fogs) = read_u32_at(data, (sd + 0x0C) as usize)
+                        && (fogs as usize).saturating_add(SCENE_FOG_DESC_SIZE as usize) <= data.len()
+                    {
+                        known_sizes.insert(fogs, SCENE_FOG_DESC_SIZE);
+                        if relocs.contains(&fogs)
+                            && let Some(fog_desc) = read_u32_at(data, fogs as usize)
+                        {
+                            draw_objects.insert(fog_desc);
+                        }
+                    }
+                }
+            } else if root.name.ends_with(SCENE_MODELS_ROOT) || DYNAMIC_MODEL_LIST_ROOTS.contains(&root.name.as_str()) {
+                classify_dynamic_model_list(root.data_offset, &mut joint_queue, &mut draw_objects, &mut known_sizes);
+            } else if root.name == QUAKE_MODEL_SET_ROOT {
+                classify_dynamic_model(root.data_offset, &mut joint_queue, &mut draw_objects, &mut known_sizes);
+            } else if root.name == ITEMDATA_ROOT {
+                // GroundItemData**: null-terminated array of { gr_itkind, Article* }.
+                let arr = root.data_offset;
+                for i in 0..4096_u32 {
+                    let site = arr.saturating_add(i.saturating_mul(4));
+                    let Some(word) = read_u32_at(data, site as usize) else {
+                        break;
+                    };
+                    if word == 0 && !relocs.contains(&site) {
+                        known_sizes.insert(arr, (i + 1).saturating_mul(4));
+                        break;
+                    }
+                    if relocs.contains(&site)
+                        && (word as usize).saturating_add(GROUND_ITEM_DATA_SIZE as usize) <= data.len()
+                    {
+                        known_sizes.insert(word, GROUND_ITEM_DATA_SIZE);
+                        if relocs.contains(&(word + 0x04))
+                            && let Some(article) = read_u32_at(data, (word + 0x04) as usize)
+                            && (article as usize).saturating_add(ARTICLE_SIZE as usize) <= data.len()
+                        {
+                            known_sizes.insert(article, ARTICLE_SIZE);
+                            if relocs.contains(&(article + 0x0C))
+                                && let Some(states) = read_u32_at(data, (article + 0x0C) as usize)
+                            {
+                                let next_b = bounds.range(states + 1..).next().copied().unwrap_or(data.len() as u32);
+                                let mut cur = states;
+                                while cur.saturating_add(ITEM_STATE_DESC_SIZE) <= next_b {
+                                    for draw_field in [0x04_u32, 0x08] {
+                                        if relocs.contains(&(cur + draw_field))
+                                            && let Some(d) = read_u32_at(data, (cur + draw_field) as usize)
+                                        {
+                                            draw_objects.insert(d);
+                                        }
+                                    }
+                                    cur = cur.saturating_add(ITEM_STATE_DESC_SIZE);
+                                }
+                            }
+                            if relocs.contains(&(article + 0x10))
+                                && let Some(model_desc) = read_u32_at(data, (article + 0x10) as usize)
+                                && (model_desc as usize).saturating_add(ITEM_MODEL_DESC_SIZE as usize) <= data.len()
+                            {
+                                known_sizes.insert(model_desc, ITEM_MODEL_DESC_SIZE);
+                                if relocs.contains(&model_desc)
+                                    && let Some(j) = read_u32_at(data, model_desc as usize)
+                                {
+                                    joint_queue.push(j);
+                                }
+                            }
+                        }
+                    }
+                }
             } else if root.name.ends_with(EFFECT_TABLE) {
                 if relocs.contains(&(root.data_offset + EFFECT_TEX_BANK_OFFSET))
                     && let Some(t) = read_u32_at(data, (root.data_offset + EFFECT_TEX_BANK_OFFSET) as usize)

@@ -471,3 +471,139 @@ fn replace_battlefield_stage_texture_stays_mep1_cosmetic() {
          rejected JObj@{joint_off:#x} transform edit"
     );
 }
+
+#[cfg(feature = "safety")]
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn replace_hud_and_effect_textures_stay_mep1_cosmetic() {
+    use tgg_hsd::gx::TextureFormat;
+    use tgg_hsd::hsd::{DObj, JObj, MObj, TObj, replace_image, set_jobj_transform};
+    use tgg_hsd::safety::{SafetyVerdict, check_archive};
+
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let entries = list_iso_files(&mut file);
+
+    let read_entry = |f: &mut File, target: &str| -> Vec<u8> {
+        let (_, offset, size) = entries
+            .iter()
+            .find(|(n, _, _)| n == target)
+            .unwrap_or_else(|| panic!("{target} in ISO"));
+        let mut buf = vec![0u8; *size];
+        f.seek(SeekFrom::Start(*offset)).unwrap();
+        f.read_exact(&mut buf).unwrap();
+        buf
+    };
+
+    let find_first_image_under_joint = |dat: &DatFile, root_j: u32| -> Option<u32> {
+        let mut stack = vec![root_j];
+        while let Some(j_off) = stack.pop() {
+            let Ok(jobj) = JObj::parse(dat, j_off) else {
+                continue;
+            };
+            if let Some(c) = jobj.child_ptr {
+                stack.push(c);
+            }
+            if let Some(n) = jobj.next_ptr {
+                stack.push(n);
+            }
+            let mut d_cur = jobj.dobj_ptr;
+            while let Some(d_off) = d_cur {
+                let Ok(dobj) = DObj::parse(dat, d_off) else {
+                    break;
+                };
+                if let Some(m_off) = dobj.mobj_ptr
+                    && let Ok(mobj) = MObj::parse(dat, m_off)
+                    && let Some(t_off) = mobj.tobj_ptr
+                    && let Ok(tobj) = TObj::parse(dat, t_off)
+                    && let Some(img) = tobj.image_ptr
+                {
+                    return Some(img);
+                }
+                d_cur = dobj.next_ptr;
+            }
+        }
+        None
+    };
+
+    // 1. IfAll.usd (in-game HUD): SceneDesc + DynamicModelDesc** roots -> JObj -> ImageDesc.
+    let ifall_vanilla = read_entry(&mut file, "IfAll.usd");
+    let ifall_dat = DatFile::parse(&ifall_vanilla).unwrap();
+    let mut hud_pair = None;
+    for root in &ifall_dat.roots {
+        let models_arr = if root.name.ends_with("_scene_data") {
+            let Some(m) = ifall_dat.resolve_pointer(root.data_offset).unwrap() else {
+                continue;
+            };
+            m
+        } else {
+            root.data_offset
+        };
+        for i in 0..64_u32 {
+            let Ok(Some(md)) = ifall_dat.resolve_pointer(models_arr + i * 4) else {
+                break;
+            };
+            if let Ok(Some(j)) = ifall_dat.resolve_pointer(md)
+                && let Some(img) = find_first_image_under_joint(&ifall_dat, j)
+            {
+                hud_pair = Some((j, img));
+                break;
+            }
+        }
+        if hud_pair.is_some() {
+            break;
+        }
+    }
+    let (hud_joint, hud_img) = hud_pair.expect("HUD ImageDesc");
+
+    let mut hud_graph = BlockGraph::from_dat(&ifall_dat).unwrap();
+    let rgba: Vec<u8> = [255u8, 220, 40, 255].repeat(32 * 32);
+    replace_image(&mut hud_graph, hud_img, &rgba, 32, 32, TextureFormat::Cmpr, None).unwrap();
+    let ifall_modded = hud_graph.to_bytes().unwrap();
+    assert_eq!(check_archive(&ifall_vanilla, &ifall_modded), SafetyVerdict::Cosmetic);
+
+    let mut bad_hud = BlockGraph::from_dat(&ifall_dat).unwrap();
+    set_jobj_transform(&mut bad_hud, hud_joint, [0.0; 3], [1.0; 3], [99.0, 0.0, 0.0]).unwrap();
+    assert!(matches!(
+        check_archive(&ifall_vanilla, &bad_hud.to_bytes().unwrap()),
+        SafetyVerdict::Gameplay { .. }
+    ));
+
+    // 2. EfCoData.dat (common effects): EffectDataTable -> EF_EffectDesc -> JObj -> ImageDesc.
+    let ef_vanilla = read_entry(&mut file, "EfCoData.dat");
+    let ef_dat = DatFile::parse(&ef_vanilla).unwrap();
+    let ef_root = ef_dat
+        .roots
+        .iter()
+        .find(|r| r.name == "effCommonDataTable")
+        .expect("EfCoData.dat has effCommonDataTable");
+    let mut ef_pair = None;
+    let mut cur = ef_root.data_offset + 8;
+    while (cur as usize) + 0x14 <= ef_dat.data.len() {
+        if let Ok(Some(j)) = ef_dat.resolve_pointer(cur + 4)
+            && let Some(img) = find_first_image_under_joint(&ef_dat, j)
+        {
+            ef_pair = Some((j, img));
+            break;
+        }
+        cur += 0x14;
+    }
+    let (ef_joint, ef_img) = ef_pair.expect("EfCoData has an effect JObj with an ImageDesc");
+
+    let mut ef_graph = BlockGraph::from_dat(&ef_dat).unwrap();
+    replace_image(&mut ef_graph, ef_img, &rgba, 32, 32, TextureFormat::Cmpr, None).unwrap();
+    let ef_modded = ef_graph.to_bytes().unwrap();
+    assert_eq!(check_archive(&ef_vanilla, &ef_modded), SafetyVerdict::Cosmetic);
+
+    let mut bad_ef = BlockGraph::from_dat(&ef_dat).unwrap();
+    set_jobj_transform(&mut bad_ef, ef_joint, [0.0; 3], [1.0; 3], [5.0, 0.0, 0.0]).unwrap();
+    assert!(matches!(
+        check_archive(&ef_vanilla, &bad_ef.to_bytes().unwrap()),
+        SafetyVerdict::Gameplay { .. }
+    ));
+
+    eprintln!(
+        "iso_hud_ef: replaced IfAll.usd ImageDesc@{hud_img:#x} and EfCoData.dat ImageDesc@{ef_img:#x} \
+         -> 32x32 CMPR (Cosmetic=true) + rejected JObj transform edits"
+    );
+}
