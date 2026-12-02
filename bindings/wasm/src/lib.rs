@@ -17,8 +17,8 @@ use tgg_hsd::hsd::{
     TObj as RustTObj, TexGraphicBank as RustTexGraphicBank, TlutDesc,
 };
 use tgg_hsd::safety::{
-    FingerprintBundle as RustFingerprintBundle, SafetyVerdict as RustSafetyVerdict, check_archive as rust_check_archive,
-    check_costume as rust_check_costume,
+    FingerprintBundle as RustFingerprintBundle, SafetyVerdict as RustSafetyVerdict,
+    check_archive as rust_check_archive, check_costume as rust_check_costume,
 };
 use tgg_hsd::{BlockGraph as RustBlockGraph, DatFile as RustDatFile};
 
