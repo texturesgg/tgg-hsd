@@ -877,6 +877,7 @@ class BlockGraph:
         bind_joint: int | None = None,
         cull_flags: int = 0x8000,
         next_pobj: int | None = None,
+        stripify: bool = True,
     ) -> int: ...
     def build_pobj_chain(
         self,
@@ -886,6 +887,7 @@ class BlockGraph:
         bind_joint: int | None = None,
         cull_flags: int = 0x8000,
         next_pobj: int | None = None,
+        stripify: bool = True,
     ) -> int: ...
     def add_figa_tree(
         self,

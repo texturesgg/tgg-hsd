@@ -212,6 +212,33 @@ def test_build_pobj_chain_and_skin_bind_joint():
     assert skin_mesh.pn_mtx_indices == [3, 3, 3]
 
 
+def test_build_pobj_stripify_shrinks_display_list():
+    verts = [
+        tgg_hsd.MeshVertex((float(x), float(y), 0.0), normal=(0.0, 0.0, 1.0), tex0=(x / 4.0, y / 4.0))
+        for y in range(5)
+        for x in range(5)
+    ]
+    tris = []
+    for y in range(4):
+        for x in range(4):
+            v00 = y * 5 + x
+            tris.append((v00, v00 + 1, v00 + 5))
+            tris.append((v00 + 5, v00 + 1, v00 + 6))
+
+    g_strip = tgg_hsd.BlockGraph()
+    g_strip.set_root("p", g_strip.build_pobj(verts, tris, stripify=True))
+    dat_strip = tgg_hsd.DatFile.parse(g_strip.to_bytes())
+    p_strip = dat_strip.parse_pobj(dat_strip.root("p").data_offset)
+
+    g_raw = tgg_hsd.BlockGraph()
+    g_raw.set_root("p", g_raw.build_pobj(verts, tris, stripify=False))
+    dat_raw = tgg_hsd.DatFile.parse(g_raw.to_bytes())
+    p_raw = dat_raw.parse_pobj(dat_raw.root("p").data_offset)
+
+    assert p_strip.n_display < p_raw.n_display
+    assert len(dat_strip.decode_pobj_mesh(p_strip).triangles) == len(tris)
+
+
 def test_fobj_figatree_and_aj_bank():
     keys = [
         tgg_hsd.Keyframe(0.0, 0.0, 0.0, tgg_hsd.Interpolation.Linear),

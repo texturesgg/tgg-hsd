@@ -1,8 +1,10 @@
 //! GX geometry & `HSD_PObjDesc` builder for authoring meshes on a [`BlockGraph`].
 //!
-//! Emits 32-byte-aligned vertex attribute buffers, a 32-byte-aligned `GX_TRIANGLES`
-//! display list, a `GX_VA_NULL`-terminated `HSD_VtxDescList`, optional `HSD_EnvelopeDesc`
-//! weight chains, and the owning `HSD_PObjDesc` block.
+//! Emits 32-byte-aligned vertex attribute buffers, a 32-byte-aligned display list
+//! (`GX_TRIANGLESTRIP` batches for connected strips plus `GX_TRIANGLES` for isolated
+//! triangles, or raw `GX_TRIANGLES` when [`PObjBuildOptions::stripify`] is `false`),
+//! a `GX_VA_NULL`-terminated `HSD_VtxDescList`, optional `HSD_EnvelopeDesc` weight chains,
+//! and the owning `HSD_PObjDesc` block.
 
 use std::collections::HashMap;
 
@@ -93,6 +95,11 @@ pub struct PObjBuildOptions {
     pub cull_flags: u16,
     /// Optional `next` `PObj` block to link at `+0x04`.
     pub next_pobj: Option<BlockId>,
+    /// Pack connected triangles into lossless `GX_TRIANGLESTRIP` batches (default: `true`).
+    ///
+    /// Set to `false` to emit raw `GX_TRIANGLES` in input order (for example, when preserving
+    /// back-to-front draw order on translucent meshes).
+    pub stripify: bool,
 }
 
 impl Default for PObjBuildOptions {
@@ -100,6 +107,7 @@ impl Default for PObjBuildOptions {
         Self {
             cull_flags: pobj_flags::CULLBACK,
             next_pobj: None,
+            stripify: true,
         }
     }
 }
@@ -180,6 +188,7 @@ pub fn build_pobj(
     let mut tex_maps: [HashMap<[u32; 2], u16>; 8] = std::array::from_fn(|_| HashMap::new());
     let mut tex_bufs: [Vec<u8>; 8] = std::array::from_fn(|_| Vec::new());
 
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     struct Corner {
         pn_mtx: u8,
         pos_idx: u16,
@@ -189,9 +198,12 @@ pub fn build_pobj(
         tex_idx: [u16; 8],
     }
 
-    let mut corners = Vec::with_capacity(mesh.triangles.len() * 3);
+    let mut unique_corners: Vec<Corner> = Vec::new();
+    let mut corner_map: HashMap<Corner, u32> = HashMap::new();
+    let mut indexed_tris: Vec<[u32; 3]> = Vec::with_capacity(mesh.triangles.len());
     for tri in &mesh.triangles {
-        for &vi in tri {
+        let mut tri_corners = [0u32; 3];
+        for (slot, &vi) in tri.iter().enumerate() {
             let v = mesh.vertices.get(vi).ok_or(PObjBuildError::VertexIndexOutOfBounds {
                 index: vi,
                 vertex_count: mesh.vertices.len(),
@@ -251,15 +263,22 @@ pub fn build_pobj(
                 0
             };
 
-            corners.push(Corner {
+            let corner = Corner {
                 pn_mtx,
                 pos_idx,
                 nrm_idx,
                 clr0_idx,
                 clr1_idx,
                 tex_idx,
+            };
+            let cid = *corner_map.entry(corner).or_insert_with(|| {
+                let id = unique_corners.len() as u32;
+                unique_corners.push(corner);
+                id
             });
+            tri_corners[slot] = cid;
         }
+        indexed_tris.push(tri_corners);
     }
 
     // Choose Index8 vs Index16 per attribute based on unique count.
@@ -269,29 +288,65 @@ pub fn build_pobj(
     let clr1_type = index_type(clr1_map.len());
     let tex_types: [GxAttrType; 8] = std::array::from_fn(|set| index_type(tex_maps[set].len()));
 
-    // Emit GX_TRIANGLES display list (chunked to <= 65535 = 21845*3 vertices per command, padded to 32 bytes).
+    let corner_bytes = usize::from(emit_pn_mtx)
+        + index_byte_len(pos_type)
+        + if has_normals { index_byte_len(nrm_type) } else { 0 }
+        + if has_color0 { index_byte_len(clr0_type) } else { 0 }
+        + if has_color1 { index_byte_len(clr1_type) } else { 0 }
+        + (0..8)
+            .filter(|&set| has_tex[set])
+            .map(|set| index_byte_len(tex_types[set]))
+            .sum::<usize>();
+
+    let write_corner = |dl: &mut Vec<u8>, c: &Corner| {
+        if emit_pn_mtx {
+            dl.push(c.pn_mtx);
+        }
+        push_index(dl, pos_type, c.pos_idx);
+        if has_normals {
+            push_index(dl, nrm_type, c.nrm_idx);
+        }
+        if has_color0 {
+            push_index(dl, clr0_type, c.clr0_idx);
+        }
+        if has_color1 {
+            push_index(dl, clr1_type, c.clr1_idx);
+        }
+        for set in 0..8 {
+            if has_tex[set] {
+                push_index(dl, tex_types[set], c.tex_idx[set]);
+            }
+        }
+    };
+
+    // Emit display list (chunked to <= 65535 vertices per command, padded to 32 bytes).
     let mut dl = Vec::new();
     const MAX_VERTS_PER_CMD: usize = 65_535;
-    for chunk in corners.chunks(MAX_VERTS_PER_CMD) {
-        dl.push(GxPrimitiveType::Triangles as u8);
-        dl.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
-        for c in chunk {
-            if emit_pn_mtx {
-                dl.push(c.pn_mtx);
+    if options.stripify {
+        let (strips, isolated_tris) = stripify_triangles(&indexed_tris, corner_bytes, MAX_VERTS_PER_CMD);
+        for strip in &strips {
+            dl.push(GxPrimitiveType::TriangleStrip as u8);
+            dl.extend_from_slice(&(strip.len() as u16).to_be_bytes());
+            for &cid in strip {
+                write_corner(&mut dl, &unique_corners[cid as usize]);
             }
-            push_index(&mut dl, pos_type, c.pos_idx);
-            if has_normals {
-                push_index(&mut dl, nrm_type, c.nrm_idx);
+        }
+        for chunk in isolated_tris.chunks(MAX_VERTS_PER_CMD / 3) {
+            dl.push(GxPrimitiveType::Triangles as u8);
+            dl.extend_from_slice(&((chunk.len() * 3) as u16).to_be_bytes());
+            for tri in chunk {
+                for &cid in tri {
+                    write_corner(&mut dl, &unique_corners[cid as usize]);
+                }
             }
-            if has_color0 {
-                push_index(&mut dl, clr0_type, c.clr0_idx);
-            }
-            if has_color1 {
-                push_index(&mut dl, clr1_type, c.clr1_idx);
-            }
-            for set in 0..8 {
-                if has_tex[set] {
-                    push_index(&mut dl, tex_types[set], c.tex_idx[set]);
+        }
+    } else {
+        for chunk in indexed_tris.chunks(MAX_VERTS_PER_CMD / 3) {
+            dl.push(GxPrimitiveType::Triangles as u8);
+            dl.extend_from_slice(&((chunk.len() * 3) as u16).to_be_bytes());
+            for tri in chunk {
+                for &cid in tri {
+                    write_corner(&mut dl, &unique_corners[cid as usize]);
                 }
             }
         }
@@ -578,6 +633,7 @@ pub fn build_pobj_chain(
         let sub_opts = PObjBuildOptions {
             cull_flags: options.cull_flags,
             next_pobj,
+            stripify: options.stripify,
         };
         next_pobj = Some(build_pobj(graph, &sub_mesh, &sub_opts)?);
     }
@@ -619,12 +675,202 @@ const fn index_type(unique_count: usize) -> GxAttrType {
     }
 }
 
+const fn index_byte_len(atype: GxAttrType) -> usize {
+    match atype {
+        GxAttrType::Index8 => 1,
+        GxAttrType::Index16 => 2,
+        GxAttrType::None | GxAttrType::Direct => 0,
+    }
+}
+
 fn push_index(dl: &mut Vec<u8>, atype: GxAttrType, idx: u16) {
     match atype {
         GxAttrType::Index8 => dl.push(idx as u8),
         GxAttrType::Index16 => dl.extend_from_slice(&idx.to_be_bytes()),
         GxAttrType::None | GxAttrType::Direct => {}
     }
+}
+
+/// Lossless, deterministic greedy half-edge stripifier for `GX_TRIANGLESTRIP`.
+///
+/// Emits un-stitched strips whenever a strip strictly beats `GX_TRIANGLES` in byte length
+/// (`3 + (T + 2) * corner_bytes < 3 * T * corner_bytes`), and places remaining triangles into
+/// `isolated_tris` for a single batched `GX_TRIANGLES` command. Never introduces degenerate
+/// stitching triangles and preserves exact oriented triangle winding for every input triangle.
+fn stripify_triangles(
+    tris: &[[u32; 3]],
+    corner_bytes: usize,
+    max_verts_per_strip: usize,
+) -> (Vec<Vec<u32>>, Vec<[u32; 3]>) {
+    let n = tris.len();
+    if n < 2 {
+        return (Vec::new(), tris.to_vec());
+    }
+
+    // Directed half-edge map: `(u, v)` -> list of `(tri_idx, third_vertex)` where
+    // triangle `tri_idx` has cyclic winding `(u, v, third_vertex)`.
+    let mut edge_map: HashMap<(u32, u32), Vec<(usize, u32)>> = HashMap::with_capacity(n * 3);
+    for (ti, &[a, b, c]) in tris.iter().enumerate() {
+        edge_map.entry((a, b)).or_default().push((ti, c));
+        edge_map.entry((b, c)).or_default().push((ti, a));
+        edge_map.entry((c, a)).or_default().push((ti, b));
+    }
+
+    // Count opposite-edge unused neighbors per triangle and bucket by `deg.min(3)`.
+    let mut deg: Vec<usize> = vec![0; n];
+    for (ti, &[a, b, c]) in tris.iter().enumerate() {
+        let mut count = 0usize;
+        for rev in [(b, a), (c, b), (a, c)] {
+            if let Some(list) = edge_map.get(&rev) {
+                count += list.iter().filter(|&&(nbr, _)| nbr != ti).count();
+            }
+        }
+        deg[ti] = count;
+    }
+
+    let mut buckets: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
+    for ti in (0..n).rev() {
+        buckets[deg[ti].min(3)].push(ti);
+    }
+
+    let mut used = vec![false; n];
+    let mut strips: Vec<Vec<u32>> = Vec::new();
+    let mut isolated: Vec<[u32; 3]> = Vec::new();
+
+    let mark_used = |ti: usize,
+                     used: &mut [bool],
+                     deg: &mut [usize],
+                     buckets: &mut [Vec<usize>; 4],
+                     edge_map: &HashMap<(u32, u32), Vec<(usize, u32)>>| {
+        used[ti] = true;
+        let [a, b, c] = tris[ti];
+        for rev in [(b, a), (c, b), (a, c)] {
+            if let Some(list) = edge_map.get(&rev) {
+                for &(nbr, _) in list {
+                    if nbr != ti && !used[nbr] {
+                        let new_deg = deg[nbr].saturating_sub(1);
+                        deg[nbr] = new_deg;
+                        buckets[new_deg.min(3)].push(nbr);
+                    }
+                }
+            }
+        }
+    };
+
+    let pick_edge_neighbor = |edge: (u32, u32),
+                              exclude: usize,
+                              used: &[bool],
+                              deg: &[usize],
+                              edge_map: &HashMap<(u32, u32), Vec<(usize, u32)>>|
+     -> Option<(usize, u32)> {
+        let list = edge_map.get(&edge)?;
+        let mut best: Option<(usize, u32, usize)> = None;
+        for &(nbr, third) in list {
+            if nbr != exclude && !used[nbr] {
+                let d = deg[nbr];
+                if best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((nbr, third, d));
+                }
+            }
+        }
+        best.map(|(nbr, third, _)| (nbr, third))
+    };
+
+    let extend_strip = |strip: &mut Vec<u32>,
+                        used: &mut [bool],
+                        deg: &mut [usize],
+                        buckets: &mut [Vec<usize>; 4],
+                        edge_map: &HashMap<(u32, u32), Vec<(usize, u32)>>| {
+        while strip.len() < max_verts_per_strip {
+            let k = strip.len() - 2; // index of the next triangle to emit
+            let prev2 = strip[k];
+            let prev1 = strip[k + 1];
+            // Even triangle index emits (prev2, prev1, next); odd emits (prev1, prev2, next).
+            let lookup = if k.is_multiple_of(2) {
+                (prev2, prev1)
+            } else {
+                (prev1, prev2)
+            };
+            let Some((nbr, next_v)) = pick_edge_neighbor(lookup, usize::MAX, used, deg, edge_map) else {
+                break;
+            };
+            mark_used(nbr, used, deg, buckets, edge_map);
+            strip.push(next_v);
+        }
+    };
+
+    loop {
+        // Pop the lowest-degree unused seed triangle (deterministic order).
+        let mut seed: Option<usize> = None;
+        for (bucket_deg, bucket) in buckets.iter_mut().enumerate() {
+            while let Some(ti) = bucket.pop() {
+                if !used[ti] && deg[ti].min(3) == bucket_deg {
+                    seed = Some(ti);
+                    break;
+                }
+            }
+            if seed.is_some() {
+                break;
+            }
+        }
+        let Some(ti) = seed else {
+            break;
+        };
+
+        if deg[ti] == 0 {
+            used[ti] = true;
+            isolated.push(tris[ti]);
+            continue;
+        }
+
+        // Choose the cyclic rotation of `tris[ti]` whose first exit edge `(v2, v1)` leads to
+        // the lowest-degree unused neighbor.
+        let [a, b, c] = tris[ti];
+        let rotations = [[a, b, c], [b, c, a], [c, a, b]];
+        let mut best_rot = rotations[0];
+        let mut best_deg = usize::MAX;
+        for rot in rotations {
+            if let Some((nbr, _)) = pick_edge_neighbor((rot[2], rot[1]), ti, &used, &deg, &edge_map)
+                && deg[nbr] < best_deg
+            {
+                best_deg = deg[nbr];
+                best_rot = rot;
+            }
+        }
+
+        mark_used(ti, &mut used, &mut deg, &mut buckets, &edge_map);
+        let mut strip = Vec::with_capacity(8);
+        strip.extend_from_slice(&best_rot);
+        extend_strip(&mut strip, &mut used, &mut deg, &mut buckets, &edge_map);
+
+        // A strip with an even vertex count is reversible without changing any triangle's
+        // cyclic winding, letting us extend from the opposite end too.
+        if strip.len().is_multiple_of(2) && strip.len() < max_verts_per_strip {
+            let before = strip.len();
+            strip.reverse();
+            extend_strip(&mut strip, &mut used, &mut deg, &mut buckets, &edge_map);
+            if strip.len() == before {
+                strip.reverse();
+            }
+        }
+
+        let tri_count = strip.len() - 2;
+        // Emit as GX_TRIANGLESTRIP only when strictly smaller than GX_TRIANGLES:
+        // 3 + (T + 2) * B < 3 * T * B  <=>  3 < (2 * T - 2) * B.
+        if 3 < (2 * tri_count - 2).saturating_mul(corner_bytes) {
+            strips.push(strip);
+        } else {
+            for i in 0..tri_count {
+                if i.is_multiple_of(2) {
+                    isolated.push([strip[i], strip[i + 1], strip[i + 2]]);
+                } else {
+                    isolated.push([strip[i + 1], strip[i], strip[i + 2]]);
+                }
+            }
+        }
+    }
+
+    (strips, isolated)
 }
 
 #[cfg(test)]
@@ -817,5 +1063,205 @@ mod tests {
         }
         assert_eq!(pobj_count, 2);
         assert_eq!(total_tris, 14);
+    }
+
+    type VertexKey = ([u32; 3], [u32; 3], [u32; 2], [u8; 4], u16);
+
+    fn canonical_oriented_tri(tri: [VertexKey; 3]) -> [VertexKey; 3] {
+        let r0 = [tri[0], tri[1], tri[2]];
+        let r1 = [tri[1], tri[2], tri[0]];
+        let r2 = [tri[2], tri[0], tri[1]];
+        r0.min(r1).min(r2)
+    }
+
+    fn decoded_oriented_tris(dat: &DatFile, pobj: &PObj) -> Vec<[VertexKey; 3]> {
+        let groups = decode_display_list(
+            dat,
+            pobj.display_list_offset.unwrap(),
+            pobj.display_list_byte_len(),
+            &pobj.attributes,
+        )
+        .unwrap();
+        let prim = decode_primitives(dat, &pobj.attributes, &groups);
+        let key = |i: usize| -> VertexKey {
+            let v = &prim.vertices[i];
+            (
+                v.position.map(f32::to_bits),
+                v.normal.map(f32::to_bits),
+                v.tex_coords[0].map(f32::to_bits),
+                v.color0.map(|c| (c * 255.0).round() as u8),
+                v.pn_mtx_idx,
+            )
+        };
+        let mut tris: Vec<[VertexKey; 3]> = prim
+            .triangles
+            .iter()
+            .map(|&[a, b, c]| canonical_oriented_tri([key(a), key(b), key(c)]))
+            .collect();
+        tris.sort();
+        tris
+    }
+
+    #[test]
+    fn stripify_grid_emits_triangle_strips_and_preserves_exact_winding() {
+        let grid = 8usize;
+        let mut vertices = Vec::new();
+        for y in 0..=grid {
+            for x in 0..=grid {
+                vertices.push(MeshVertex {
+                    position: [x as f32, y as f32, 0.0],
+                    normal: Some([0.0, 0.0, 1.0]),
+                    tex0: Some([x as f32 / grid as f32, y as f32 / grid as f32]),
+                    color0: Some([200, (x * 20) as u8, (y * 20) as u8, 255]),
+                    ..Default::default()
+                });
+            }
+        }
+        let stride = grid + 1;
+        let mut triangles = Vec::new();
+        for y in 0..grid {
+            for x in 0..grid {
+                let v00 = y * stride + x;
+                let v10 = v00 + 1;
+                let v01 = v00 + stride;
+                let v11 = v01 + 1;
+                // Consistent CW/manifold orientation across shared diagonal (v10 <-> v01).
+                triangles.push([v00, v10, v01]);
+                triangles.push([v01, v10, v11]);
+            }
+        }
+        let mesh = MeshInput {
+            vertices,
+            triangles,
+            envelopes: Vec::new(),
+            bind_joint: None,
+        };
+
+        let mut g_strip = BlockGraph::new();
+        let p_strip_blk = build_pobj(&mut g_strip, &mesh, &PObjBuildOptions::default()).unwrap();
+        g_strip.set_root("p", p_strip_blk, 0);
+        let dat_strip = DatFile::parse(&g_strip.to_bytes().unwrap()).unwrap();
+        let pobj_strip = PObj::parse(&dat_strip, dat_strip.roots[0].data_offset).unwrap();
+
+        let mut g_raw = BlockGraph::new();
+        let raw_opts = PObjBuildOptions {
+            stripify: false,
+            ..Default::default()
+        };
+        let p_raw_blk = build_pobj(&mut g_raw, &mesh, &raw_opts).unwrap();
+        g_raw.set_root("p", p_raw_blk, 0);
+        let dat_raw = DatFile::parse(&g_raw.to_bytes().unwrap()).unwrap();
+        let pobj_raw = PObj::parse(&dat_raw, dat_raw.roots[0].data_offset).unwrap();
+
+        let strip_groups = decode_display_list(
+            &dat_strip,
+            pobj_strip.display_list_offset.unwrap(),
+            pobj_strip.display_list_byte_len(),
+            &pobj_strip.attributes,
+        )
+        .unwrap();
+        assert!(
+            strip_groups
+                .iter()
+                .any(|g| g.primitive_type == GxPrimitiveType::TriangleStrip),
+            "grid mesh should emit GX_TRIANGLESTRIP commands"
+        );
+        assert!(
+            pobj_strip.display_list_byte_len() < pobj_raw.display_list_byte_len(),
+            "stripified DL ({} B) should be smaller than GX_TRIANGLES DL ({} B)",
+            pobj_strip.display_list_byte_len(),
+            pobj_raw.display_list_byte_len()
+        );
+
+        let tris_strip = decoded_oriented_tris(&dat_strip, &pobj_strip);
+        let tris_raw = decoded_oriented_tris(&dat_raw, &pobj_raw);
+        assert_eq!(tris_strip.len(), mesh.triangles.len());
+        assert_eq!(tris_strip, tris_raw);
+
+        // Verify byte-for-byte determinism across runs.
+        let mut g_strip2 = BlockGraph::new();
+        let p_strip2 = build_pobj(&mut g_strip2, &mesh, &PObjBuildOptions::default()).unwrap();
+        g_strip2.set_root("p", p_strip2, 0);
+        assert_eq!(g_strip.to_bytes().unwrap(), g_strip2.to_bytes().unwrap());
+    }
+
+    #[test]
+    fn stripify_handles_non_manifold_double_sided_isolated_and_degenerate_tris() {
+        let vertices: Vec<MeshVertex> = (0..10)
+            .map(|i| MeshVertex {
+                position: [i as f32, (i % 3) as f32, (i / 3) as f32],
+                normal: Some([0.0, 1.0, 0.0]),
+                ..Default::default()
+            })
+            .collect();
+        let triangles = vec![
+            // Connected 4-triangle strip (closed/middle-seeded test too).
+            [0, 1, 2],
+            [2, 1, 3],
+            [2, 3, 4],
+            [4, 3, 5],
+            // Non-manifold T-junction sharing edge (2, 1) and duplicate triangle.
+            [2, 1, 6],
+            [0, 1, 2],
+            // Back-to-back double-sided triangle.
+            [0, 2, 1],
+            // Isolated triangle.
+            [7, 8, 9],
+            // Degenerate triangle.
+            [6, 6, 7],
+        ];
+        let mesh = MeshInput {
+            vertices,
+            triangles,
+            envelopes: Vec::new(),
+            bind_joint: None,
+        };
+
+        let mut g_strip = BlockGraph::new();
+        let ps = build_pobj(&mut g_strip, &mesh, &PObjBuildOptions::default()).unwrap();
+        g_strip.set_root("p", ps, 0);
+        let dat_strip = DatFile::parse(&g_strip.to_bytes().unwrap()).unwrap();
+        let pobj_strip = PObj::parse(&dat_strip, dat_strip.roots[0].data_offset).unwrap();
+
+        let mut g_raw = BlockGraph::new();
+        let pr = build_pobj(
+            &mut g_raw,
+            &mesh,
+            &PObjBuildOptions {
+                stripify: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        g_raw.set_root("p", pr, 0);
+        let dat_raw = DatFile::parse(&g_raw.to_bytes().unwrap()).unwrap();
+        let pobj_raw = PObj::parse(&dat_raw, dat_raw.roots[0].data_offset).unwrap();
+
+        assert!(pobj_strip.display_list_byte_len() <= pobj_raw.display_list_byte_len());
+        assert_eq!(
+            decoded_oriented_tris(&dat_strip, &pobj_strip),
+            decoded_oriented_tris(&dat_raw, &pobj_raw)
+        );
+    }
+
+    #[test]
+    fn stripify_reverses_even_strip_to_merge_closed_ring() {
+        // 4-quad closed cylinder ring (every triangle has degree 2, so starting anywhere
+        // needs reverse-and-extend to capture triangles in both directions).
+        let mut tris = Vec::new();
+        let segs = 4u32;
+        for i in 0..segs {
+            let next = (i + 1) % segs;
+            let b0 = i * 2;
+            let t0 = i * 2 + 1;
+            let b1 = next * 2;
+            let t1 = next * 2 + 1;
+            tris.push([b0, t0, b1]);
+            tris.push([b1, t0, t1]);
+        }
+        let (strips, isolated) = stripify_triangles(&tris, 4, 65_535);
+        assert!(isolated.is_empty());
+        assert_eq!(strips.len(), 1, "closed quad ring should pack into 1 strip");
+        assert_eq!(strips[0].len(), 10, "8 connected triangles = 10 strip vertices");
     }
 }

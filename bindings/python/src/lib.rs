@@ -3091,7 +3091,8 @@ impl PyBlockGraph {
     ///
     /// `envelopes` is a list of envelopes where each envelope is a list of `(joint_block_id, weight)` pairs
     /// (at most 10 envelopes; use [`build_pobj_chain`] to split meshes with >10 envelopes automatically).
-    #[pyo3(signature = (vertices, triangles, envelopes=None, bind_joint=None, cull_flags=0x8000, next_pobj=None))]
+    #[pyo3(signature = (vertices, triangles, envelopes=None, bind_joint=None, cull_flags=0x8000, next_pobj=None, stripify=true))]
+    #[allow(clippy::too_many_arguments)]
     fn build_pobj(
         &mut self,
         vertices: Vec<PyMeshVertex>,
@@ -3100,6 +3101,7 @@ impl PyBlockGraph {
         bind_joint: Option<usize>,
         cull_flags: u16,
         next_pobj: Option<usize>,
+        stripify: bool,
     ) -> PyResult<usize> {
         let input = MeshInput {
             vertices: vertices.into_iter().map(Into::into).collect(),
@@ -3116,6 +3118,7 @@ impl PyBlockGraph {
         let opts = PObjBuildOptions {
             cull_flags,
             next_pobj: next_pobj.map(BlockId),
+            stripify,
         };
         let id = build_pobj(&mut self.inner, &input, &opts).map_err(to_py_err)?;
         Ok(id.0)
@@ -3123,7 +3126,8 @@ impl PyBlockGraph {
 
     /// Encodes a mesh into one or more linked `HSD_PObjDesc` blocks, automatically splitting
     /// across linked `PObj`s when `len(envelopes) > 10`. Returns the head `PObj` block ID.
-    #[pyo3(signature = (vertices, triangles, envelopes=None, bind_joint=None, cull_flags=0x8000, next_pobj=None))]
+    #[pyo3(signature = (vertices, triangles, envelopes=None, bind_joint=None, cull_flags=0x8000, next_pobj=None, stripify=true))]
+    #[allow(clippy::too_many_arguments)]
     fn build_pobj_chain(
         &mut self,
         vertices: Vec<PyMeshVertex>,
@@ -3132,6 +3136,7 @@ impl PyBlockGraph {
         bind_joint: Option<usize>,
         cull_flags: u16,
         next_pobj: Option<usize>,
+        stripify: bool,
     ) -> PyResult<usize> {
         let input = MeshInput {
             vertices: vertices.into_iter().map(Into::into).collect(),
@@ -3148,6 +3153,7 @@ impl PyBlockGraph {
         let opts = PObjBuildOptions {
             cull_flags,
             next_pobj: next_pobj.map(BlockId),
+            stripify,
         };
         let id = build_pobj_chain(&mut self.inner, &input, &opts).map_err(to_py_err)?;
         Ok(id.0)

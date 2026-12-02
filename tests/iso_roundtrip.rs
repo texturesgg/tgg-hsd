@@ -1300,3 +1300,215 @@ fn deduplicate_buffers_preserves_melee_stages_and_costumes() {
         assert_eq!(check_costume(&bytes, &rebuilt), SafetyVerdict::Cosmetic);
     }
 }
+
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn build_pobj_stripify_roundtrips_melee_meshes_losslessly() {
+    use std::collections::HashSet;
+    use tgg_hsd::gx::display_list::decode_display_list;
+    use tgg_hsd::gx::encode::{EnvelopeSpec, MeshInput, MeshVertex, PObjBuildOptions, build_pobj};
+    use tgg_hsd::gx::vertex::decode_primitives;
+    use tgg_hsd::hsd::{DObj, JObj, MapHead, PObj, find_model_roots, pobj as pobj_mod};
+
+    let iso_path = std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO");
+    let mut file = File::open(&iso_path).unwrap();
+    let entries = list_iso_files(&mut file);
+
+    type VertexKey = ([u32; 3], [u32; 3], [u32; 2], [u8; 4], u16);
+    let canonical_tri = |tri: [VertexKey; 3]| -> [VertexKey; 3] {
+        let r0 = [tri[0], tri[1], tri[2]];
+        let r1 = [tri[1], tri[2], tri[0]];
+        let r2 = [tri[2], tri[0], tri[1]];
+        r0.min(r1).min(r2)
+    };
+
+    for name in ["PlFxNr.dat", "PlMrNr.dat", "GrPs.dat"] {
+        let (_, offset, size) = entries
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .unwrap_or_else(|| panic!("missing ISO entry {name}"));
+        let mut raw = vec![0u8; *size];
+        file.seek(SeekFrom::Start(*offset)).unwrap();
+        file.read_exact(&mut raw).unwrap();
+
+        let dat = DatFile::parse(&raw).unwrap();
+        let mut root_jobjs: Vec<u32> = find_model_roots(&dat).into_iter().map(|(_, off)| off).collect();
+        if let Some(map_head) = MapHead::find(&dat)
+            && let Ok(groups) = map_head.model_groups()
+        {
+            root_jobjs.extend(groups.into_iter().filter_map(|g| g.root().ok().flatten()));
+        }
+
+        let mut seen_jobj = HashSet::new();
+        let mut stack = root_jobjs;
+        let mut pobj_count = 0usize;
+        let mut tri_count = 0usize;
+        let mut vanilla_dl_bytes = 0usize;
+        let mut raw_dl_bytes = 0usize;
+        let mut strip_dl_bytes = 0usize;
+
+        while let Some(j_off) = stack.pop() {
+            if !seen_jobj.insert(j_off) {
+                continue;
+            }
+            let Ok(j) = JObj::parse(&dat, j_off) else {
+                continue;
+            };
+            if let Some(c) = j.child_ptr {
+                stack.push(c);
+            }
+            if let Some(n) = j.next_ptr {
+                stack.push(n);
+            }
+            let mut cur_d = j.dobj_ptr;
+            while let Some(d_off) = cur_d {
+                let Ok(d) = DObj::parse(&dat, d_off) else {
+                    break;
+                };
+                let mut cur_p = d.pobj_ptr;
+                while let Some(p_off) = cur_p {
+                    let Ok(p) = PObj::parse(&dat, p_off) else {
+                        break;
+                    };
+                    cur_p = p.next_ptr;
+                    if pobj_mod::flags::pobj_type(p.flags) == pobj_mod::flags::SHAPEANIM {
+                        continue;
+                    }
+                    let Some(dl_off) = p.display_list_offset else {
+                        continue;
+                    };
+                    let Ok(groups) = decode_display_list(&dat, dl_off, p.display_list_byte_len(), &p.attributes) else {
+                        continue;
+                    };
+                    let mut prim = decode_primitives(&dat, &p.attributes, &groups);
+                    prim.strip_degenerate_triangles();
+                    if prim.triangles.is_empty() {
+                        continue;
+                    }
+
+                    let env_count = if p.has_envelope() {
+                        p.parse_envelopes(&dat, 16, 64).map(|e| e.len()).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    if env_count > 10 {
+                        continue;
+                    }
+
+                    let has_nrm = p
+                        .attributes
+                        .iter()
+                        .any(|a| a.attr_name == tgg_hsd::gx::GxAttrName::Normal);
+                    let has_tex0 = p
+                        .attributes
+                        .iter()
+                        .any(|a| a.attr_name == tgg_hsd::gx::GxAttrName::Tex0);
+                    let has_clr0 = p
+                        .attributes
+                        .iter()
+                        .any(|a| a.attr_name == tgg_hsd::gx::GxAttrName::Color0);
+
+                    let vertices: Vec<MeshVertex> = prim
+                        .vertices
+                        .iter()
+                        .map(|v| MeshVertex {
+                            position: v.position,
+                            normal: has_nrm.then_some(v.normal),
+                            tex0: has_tex0.then_some(v.tex_coords[0]),
+                            color0: has_clr0.then_some(v.color0.map(|c| (c * 255.0).round() as u8)),
+                            envelope_index: if env_count > 0 { (v.pn_mtx_idx / 3) as u8 } else { 0 },
+                            ..Default::default()
+                        })
+                        .collect();
+
+                    let build_and_decode = |stripify: bool| -> (usize, Vec<[VertexKey; 3]>) {
+                        let mut g = BlockGraph::new();
+                        let dummy_joint = g.add_block(vec![0u8; 0x40]);
+                        let envelopes: Vec<EnvelopeSpec> = (0..env_count)
+                            .map(|_| EnvelopeSpec {
+                                weights: vec![(dummy_joint, 1.0)],
+                            })
+                            .collect();
+                        let mesh = MeshInput {
+                            vertices: vertices.clone(),
+                            triangles: prim.triangles.clone(),
+                            envelopes,
+                            bind_joint: None,
+                        };
+                        let pobj_blk = build_pobj(
+                            &mut g,
+                            &mesh,
+                            &PObjBuildOptions {
+                                stripify,
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        g.set_root("p", pobj_blk, 0);
+                        let out = DatFile::parse(&g.to_bytes().unwrap()).unwrap();
+                        let out_p = PObj::parse(&out, out.roots[0].data_offset).unwrap();
+                        let out_groups = decode_display_list(
+                            &out,
+                            out_p.display_list_offset.unwrap(),
+                            out_p.display_list_byte_len(),
+                            &out_p.attributes,
+                        )
+                        .unwrap();
+                        let out_prim = decode_primitives(&out, &out_p.attributes, &out_groups);
+                        let key = |idx: usize| -> VertexKey {
+                            let v = &out_prim.vertices[idx];
+                            (
+                                v.position.map(f32::to_bits),
+                                v.normal.map(f32::to_bits),
+                                v.tex_coords[0].map(f32::to_bits),
+                                v.color0.map(|c| (c * 255.0).round() as u8),
+                                v.pn_mtx_idx,
+                            )
+                        };
+                        let mut tris: Vec<[VertexKey; 3]> = out_prim
+                            .triangles
+                            .iter()
+                            .map(|&[a, b, c]| canonical_tri([key(a), key(b), key(c)]))
+                            .collect();
+                        tris.sort();
+                        (out_p.display_list_byte_len(), tris)
+                    };
+
+                    let (dl_raw, tris_raw) = build_and_decode(false);
+                    let (dl_strip, tris_strip) = build_and_decode(true);
+                    assert_eq!(
+                        tris_strip.len(),
+                        prim.triangles.len(),
+                        "{name} PObj {p_off:#x}: stripifier must not drop or add degenerate triangles"
+                    );
+                    assert_eq!(
+                        tris_strip, tris_raw,
+                        "{name} PObj {p_off:#x}: stripified oriented triangles must match GX_TRIANGLES exactly"
+                    );
+                    assert!(
+                        dl_strip <= dl_raw,
+                        "{name} PObj {p_off:#x}: stripified DL ({dl_strip} B) exceeded GX_TRIANGLES ({dl_raw} B)"
+                    );
+
+                    pobj_count += 1;
+                    tri_count += prim.triangles.len();
+                    vanilla_dl_bytes += p.display_list_byte_len();
+                    raw_dl_bytes += dl_raw;
+                    strip_dl_bytes += dl_strip;
+                }
+                cur_d = d.next_ptr;
+            }
+        }
+
+        assert!(pobj_count > 0, "{name} should have PObjs");
+        assert!(
+            strip_dl_bytes < raw_dl_bytes,
+            "{name}: expected stripification to save display-list bytes"
+        );
+        eprintln!(
+            "stripify {name}: {pobj_count} PObjs, {tri_count} tris | DL bytes: vanilla={vanilla_dl_bytes} B, \
+             GX_TRIANGLES={raw_dl_bytes} B, GX_TRIANGLESTRIP={strip_dl_bytes} B ({:.1}% saved vs TRIANGLES)",
+            (1.0 - strip_dl_bytes as f64 / raw_dl_bytes as f64) * 100.0
+        );
+    }
+}
