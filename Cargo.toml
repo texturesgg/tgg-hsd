@@ -24,7 +24,7 @@ safety = []
 parallel = ["gx-texture/parallel"]
 
 [dependencies]
-gx-texture = { git = "https://github.com/texturesgg/gx-texture", rev = "8db9aff26e9585c0a083aad99198125855f68adc" }
+gx-texture = "0.3"
 thiserror = "2"
 
 [package.metadata.docs.rs]

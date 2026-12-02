@@ -36,7 +36,8 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "gx-texture"
 version = "0.3.0"
-source = "git+https://github.com/texturesgg/gx-texture?rev=8db9aff26e9585c0a083aad99198125855f68adc#8db9aff26e9585c0a083aad99198125855f68adc"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba3507cb7e878c7797754ffcba22462b169c90ec408fe5cccf2fa41c52c510b9"
 dependencies = [
  "rayon",
  "thiserror",
