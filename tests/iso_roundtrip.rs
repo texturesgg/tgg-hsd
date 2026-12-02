@@ -186,3 +186,112 @@ fn safety_verifies_vanilla_melee_costumes_and_archives() {
 
     eprintln!("iso_safety: {self_checked} vanilla archives self-checked + costume checks verified");
 }
+
+#[test]
+#[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
+fn parse_hsd_descriptors_and_decode_textures_across_melee_iso() {
+    use std::collections::HashSet;
+    use tgg_hsd::gx::texture::decode_image;
+    use tgg_hsd::hsd::{DObj, JObj, MObj, PObj, TObj};
+
+    let iso_path = PathBuf::from(std::env::var("TGG_MELEE_ISO").expect("set TGG_MELEE_ISO to a clean Melee ISO"));
+    let mut file = File::open(&iso_path).expect("open ISO");
+    let entries = list_iso_files(&mut file);
+
+    let mut jobj_count = 0usize;
+    let mut dobj_count = 0usize;
+    let mut pobj_count = 0usize;
+    let mut decoded_textures = 0usize;
+
+    for (name, offset, size) in entries {
+        if !name.ends_with(".dat") && !name.ends_with(".usd") {
+            continue;
+        }
+        let mut raw = vec![0u8; size];
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.read_exact(&mut raw).unwrap();
+        let Ok(dat) = DatFile::parse(&raw) else {
+            continue;
+        };
+
+        let mut seen_jobj = HashSet::new();
+        let mut stack: Vec<u32> = dat
+            .roots
+            .iter()
+            .filter(|r| {
+                r.name.ends_with("_joint")
+                    && !r.name.ends_with("_matanim_joint")
+                    && !r.name.ends_with("_shapeanim_joint")
+                    && !r.name.ends_with("_animjoint")
+            })
+            .map(|r| r.data_offset)
+            .collect();
+
+        while let Some(j_off) = stack.pop() {
+            if !seen_jobj.insert(j_off) {
+                continue;
+            }
+            let jobj = JObj::parse(&dat, j_off).unwrap_or_else(|e| panic!("{name} JObj@{j_off:#x}: {e}"));
+            jobj_count += 1;
+            if let Some(c) = jobj.child_ptr {
+                stack.push(c);
+            }
+            if let Some(n) = jobj.next_ptr {
+                stack.push(n);
+            }
+
+            let mut d_cur = jobj.dobj_ptr;
+            let mut seen_dobj = HashSet::new();
+            while let Some(d_off) = d_cur {
+                if !seen_dobj.insert(d_off) {
+                    break;
+                }
+                let dobj = DObj::parse(&dat, d_off).unwrap_or_else(|e| panic!("{name} DObj@{d_off:#x}: {e}"));
+                dobj_count += 1;
+
+                if let Some(m_off) = dobj.mobj_ptr {
+                    let mobj = MObj::parse(&dat, m_off).unwrap_or_else(|e| panic!("{name} MObj@{m_off:#x}: {e}"));
+                    let mut t_cur = mobj.tobj_ptr;
+                    let mut seen_tobj = HashSet::new();
+                    while let Some(t_off) = t_cur {
+                        if !seen_tobj.insert(t_off) {
+                            break;
+                        }
+                        let tobj = TObj::parse(&dat, t_off).unwrap_or_else(|e| panic!("{name} TObj@{t_off:#x}: {e}"));
+                        if let Some(ref img) = tobj.image
+                            && img.data_ptr.is_some()
+                            && img.width > 0
+                            && img.height > 0
+                        {
+                            let rgba = decode_image(&dat, img, tobj.tlut.as_ref())
+                                .unwrap_or_else(|e| panic!("{name} TObj@{t_off:#x} decode_image: {e}"));
+                            assert_eq!(rgba.len(), usize::from(img.width) * usize::from(img.height) * 4);
+                            decoded_textures += 1;
+                        }
+                        t_cur = tobj.next_ptr;
+                    }
+                }
+
+                let mut p_cur = dobj.pobj_ptr;
+                let mut seen_pobj = HashSet::new();
+                while let Some(p_off) = p_cur {
+                    if !seen_pobj.insert(p_off) {
+                        break;
+                    }
+                    let pobj = PObj::parse(&dat, p_off).unwrap_or_else(|e| panic!("{name} PObj@{p_off:#x}: {e}"));
+                    pobj_count += 1;
+                    p_cur = pobj.next_ptr;
+                }
+
+                d_cur = dobj.next_ptr;
+            }
+        }
+    }
+
+    assert!(jobj_count > 10_000, "expected >10k JObjs, got {jobj_count}");
+    assert!(decoded_textures > 500, "expected >500 textures, got {decoded_textures}");
+    eprintln!(
+        "iso_hsd: parsed {jobj_count} JObjs, {dobj_count} DObjs, {pobj_count} PObjs; \
+         decoded {decoded_textures} GX textures"
+    );
+}

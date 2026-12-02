@@ -15,8 +15,11 @@ include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/**"]
 default = []
 # MEP-1 cosmetic-safety verifier (Tier A costumes + Tier B stages/effects/HUD).
 safety = []
+# Enable multi-threaded GX texture encoding via rayon.
+parallel = ["gx-texture/parallel"]
 
 [dependencies]
+gx-texture = { git = "https://github.com/texturesgg/gx-texture", rev = "8db9aff26e9585c0a083aad99198125855f68adc" }
 thiserror = "2"
 
 [lints.rust]

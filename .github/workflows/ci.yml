@@ -25,7 +25,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: WASM check
-        run: cargo check --locked --all-features --target wasm32-unknown-unknown
+        run: cargo check --locked --features safety --target wasm32-unknown-unknown
       - name: Test
         run: cargo test --locked --all-features
       - name: Docs

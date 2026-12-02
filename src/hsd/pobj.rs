@@ -1,0 +1,248 @@
+//! Polygon Object (`HSD_PObjDesc`, `0x18` bytes), `GxAttribute`, and skinning envelopes.
+
+use thiserror::Error;
+
+use crate::DatFile;
+use crate::gx::{GxAttrName, GxAttrType, GxCompType, GxCompTypeClr, GxComponent};
+use crate::hsd::reader::{DescriptorParseError, DescriptorReader};
+
+/// Maximum GX vertex attributes accepted in one `HSD_VtxDescList`.
+pub const MAX_GX_ATTRIBUTES: usize = 64;
+
+/// `HSD_PObjDesc.flags` bit constants.
+#[allow(missing_docs)]
+pub mod flags {
+    pub const TYPE_MASK: u16 = 0x3000;
+    pub const SKIN: u16 = 0 << 12;
+    pub const SHAPEANIM: u16 = 1 << 12;
+    pub const ENVELOPE: u16 = 2 << 12;
+    pub const RESERVED_TYPE: u16 = 3 << 12;
+
+    pub const CULLFRONT: u16 = 1 << 14;
+    pub const CULLBACK: u16 = 1 << 15;
+    pub const CULL_MASK: u16 = CULLFRONT | CULLBACK;
+
+    /// Extracts the `PObj` deformation type (`SKIN`, `SHAPEANIM`, `ENVELOPE`).
+    #[must_use]
+    pub const fn pobj_type(flags: u16) -> u16 {
+        flags & TYPE_MASK
+    }
+}
+
+/// GX vertex attribute descriptor (`HSD_VtxDescList` entry, `0x18` bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GxAttribute {
+    /// Attribute name (`+0x00`).
+    pub attr_name: GxAttrName,
+    /// Input mode (`+0x04`).
+    pub attr_type: GxAttrType,
+    /// Component count enum (`+0x08`).
+    pub comp_count: u32,
+    /// Component format (`+0x0C`).
+    pub comp_type: GxComponent,
+    /// Fractional shift bits (`+0x10`).
+    pub scale: u8,
+    /// Byte stride between elements (`+0x12`).
+    pub stride: u16,
+    /// Pointer to vertex attribute buffer (`+0x14`).
+    pub buffer_ptr: Option<u32>,
+}
+
+impl GxAttribute {
+    /// Parses one `GxAttribute` at `offset`, returning `Ok(None)` at the `GX_VA_NULL` terminator.
+    pub fn parse(dat: &DatFile, offset: u32) -> Result<Option<Self>, DescriptorParseError> {
+        let source = DescriptorReader::new(dat, "GxAttribute", offset);
+        let attr_name_raw = source.u32(0x00)?;
+        if attr_name_raw == GxAttrName::Null as u32 {
+            return Ok(None);
+        }
+        let source = source.require_extent(0x18)?;
+        let attr_name = GxAttrName::from_u32(attr_name_raw)
+            .ok_or_else(|| source.invalid_value("attr_name", 0x00, attr_name_raw))?;
+        let attr_type_raw = source.u32(0x04)?;
+        let attr_type = GxAttrType::from_u32(attr_type_raw)
+            .ok_or_else(|| source.invalid_value("attr_type", 0x04, attr_type_raw))?;
+        let comp_count = source.u32(0x08)?;
+        let comp_type_raw = source.u32(0x0C)?;
+        let comp_type = if matches!(attr_name, GxAttrName::Color0 | GxAttrName::Color1) {
+            GxComponent::Color(
+                GxCompTypeClr::from_u32(comp_type_raw)
+                    .ok_or_else(|| source.invalid_value("comp_type", 0x0C, comp_type_raw))?,
+            )
+        } else {
+            GxComponent::Number(
+                GxCompType::from_u32(comp_type_raw)
+                    .ok_or_else(|| source.invalid_value("comp_type", 0x0C, comp_type_raw))?,
+            )
+        };
+        let scale = source.u8(0x10)?;
+        let stride = source.u16(0x12)?;
+        let buffer_ptr = source.pointer("buffer", 0x14)?;
+
+        Ok(Some(Self {
+            attr_name,
+            attr_type,
+            comp_count,
+            comp_type,
+            scale,
+            stride,
+            buffer_ptr,
+        }))
+    }
+}
+
+/// One joint/weight pair in an `HSD_EnvelopeDesc` chain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvelopeWeight {
+    /// Data-section offset of the influencing `JObj`.
+    pub joint_ptr: u32,
+    /// Blend weight.
+    pub weight: f32,
+}
+
+/// One envelope matrix entry (a list of influencing joints and weights).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnvelopeEntry {
+    /// Data-section offset of this envelope's weight array.
+    pub offset: u32,
+    /// Joint weights in this envelope.
+    pub weights: Vec<EnvelopeWeight>,
+}
+
+/// Error parsing a `PObj`'s envelope array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum EnvelopeParseError {
+    /// Descriptor/pointer read error.
+    #[error(transparent)]
+    Descriptor(#[from] DescriptorParseError),
+    /// Envelope entry count exceeded `max_entries`.
+    #[error("envelope list exceeds budget of {limit} entries")]
+    Entries {
+        /// Maximum entries permitted.
+        limit: usize,
+    },
+    /// Total weight count exceeded `max_weights`.
+    #[error("envelope weights exceed budget of {limit}")]
+    Weights {
+        /// Maximum total weights permitted.
+        limit: usize,
+    },
+}
+
+/// Polygon Object (`HSD_PObjDesc`, `0x18` bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PObj {
+    /// Data-section offset of this descriptor.
+    pub offset: u32,
+    /// Next `PObj` in the linked list (`+0x04`).
+    pub next_ptr: Option<u32>,
+    /// Parsed `HSD_VtxDescList` attributes (`+0x08`).
+    pub attributes: Vec<GxAttribute>,
+    /// `PObj` flags (`+0x0C`).
+    pub flags: u16,
+    /// Display list size in 32-byte units (`+0x0E`).
+    pub n_display: u16,
+    /// Display list byte offset (`+0x10`).
+    pub display_list_offset: Option<u32>,
+    /// Union pointer (`+0x14`: joint for `SKIN`, `ShapeSetDesc` for `SHAPEANIM`, `EnvelopeDesc**` for `ENVELOPE`).
+    pub union_ptr: Option<u32>,
+}
+
+impl PObj {
+    /// Parses a `PObj` descriptor at `offset` in `dat`.
+    pub fn parse(dat: &DatFile, offset: u32) -> Result<Self, DescriptorParseError> {
+        let source = DescriptorReader::new(dat, "PObj", offset).require_extent(0x18)?;
+        let next_ptr = source.pointer("next", 0x04)?;
+        let attrs_ptr = source.pointer("attributes", 0x08)?;
+        let flags = source.u16(0x0C)?;
+        let n_display = source.u16(0x0E)?;
+        let display_list_offset = source.pointer("display_list", 0x10)?;
+        let union_ptr = source.pointer("union", 0x14)?;
+
+        let mut attributes = Vec::new();
+        if let Some(base) = attrs_ptr {
+            for idx in 0..MAX_GX_ATTRIBUTES {
+                let attr_off = u32::try_from(idx)
+                    .ok()
+                    .and_then(|i| i.checked_mul(0x18))
+                    .and_then(|rel| base.checked_add(rel))
+                    .ok_or(DescriptorParseError::Truncated {
+                        descriptor: "GxAttribute",
+                        offset: base,
+                    })?;
+                match GxAttribute::parse(dat, attr_off)? {
+                    Some(attr) => attributes.push(attr),
+                    None => break,
+                }
+            }
+        }
+
+        Ok(Self {
+            offset,
+            next_ptr,
+            attributes,
+            flags,
+            n_display,
+            display_list_offset,
+            union_ptr,
+        })
+    }
+
+    /// Display list byte length (`n_display * 32`).
+    #[must_use]
+    pub const fn display_list_byte_len(&self) -> usize {
+        self.n_display as usize * 32
+    }
+
+    /// Parses the `EnvelopeEntry` list when `pobj_type(self.flags) == flags::ENVELOPE`.
+    pub fn parse_envelopes(
+        &self,
+        dat: &DatFile,
+        max_entries: usize,
+        max_weights: usize,
+    ) -> Result<Vec<EnvelopeEntry>, EnvelopeParseError> {
+        if flags::pobj_type(self.flags) != flags::ENVELOPE {
+            return Ok(Vec::new());
+        }
+        let Some(mut array_offset) = self.union_ptr else {
+            return Ok(Vec::new());
+        };
+        let mut entries = Vec::new();
+        let mut total_weights = 0usize;
+
+        while let Some(envelope_ptr) = DescriptorReader::new(dat, "EnvelopeArray", array_offset).pointer("entry", 0)? {
+            if entries.len() >= max_entries {
+                return Err(EnvelopeParseError::Entries { limit: max_entries });
+            }
+            array_offset = array_offset.checked_add(4).ok_or(DescriptorParseError::Truncated {
+                descriptor: "EnvelopeArray",
+                offset: array_offset,
+            })?;
+
+            let mut weights = Vec::new();
+            let mut entry_offset = envelope_ptr;
+            while let Some(joint_ptr) =
+                DescriptorReader::new(dat, "EnvelopeWeight", entry_offset).pointer("joint", 0)?
+            {
+                if total_weights >= max_weights {
+                    return Err(EnvelopeParseError::Weights { limit: max_weights });
+                }
+                let weight = DescriptorReader::new(dat, "EnvelopeWeight", entry_offset).f32(4)?;
+                weights.push(EnvelopeWeight { joint_ptr, weight });
+                total_weights += 1;
+                entry_offset = entry_offset.checked_add(8).ok_or(DescriptorParseError::Truncated {
+                    descriptor: "EnvelopeWeight",
+                    offset: entry_offset,
+                })?;
+            }
+
+            entries.push(EnvelopeEntry {
+                offset: envelope_ptr,
+                weights,
+            });
+        }
+
+        Ok(entries)
+    }
+}
