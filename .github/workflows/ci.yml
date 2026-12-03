@@ -76,13 +76,13 @@ jobs:
           set -euo pipefail
           RPATH_FLAG="-Wl,-rpath,$PWD/target/release"
           STATIC_LIBS="-lpthread -ldl -lm"
-          cc -std=c99 -Wall -Wextra -Werror -pedantic -Ibindings/c/include \
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude \
             bindings/c/tests/smoke.c target/release/libtgg_hsd.a $STATIC_LIBS -o smoke-static
           ./smoke-static
-          cc -std=c99 -Wall -Wextra -Werror -pedantic -Ibindings/c/include \
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -Iinclude \
             bindings/c/tests/smoke.c -Ltarget/release "$RPATH_FLAG" -ltgg_hsd -o smoke-shared
           ./smoke-shared
-          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -Ibindings/c/include \
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -Iinclude \
             -x c++ bindings/c/tests/smoke.c -x none target/release/libtgg_hsd.a $STATIC_LIBS -o smoke-cpp
           ./smoke-cpp
 
@@ -94,10 +94,10 @@ jobs:
         if: matrix.os == 'windows'
         shell: cmd
         run: |
-          cl /nologo /W4 /WX /DTGG_HSD_STATIC /Ibindings\c\include bindings\c\tests\smoke.c target\release\tgg_hsd.lib ws2_32.lib userenv.lib bcrypt.lib ntdll.lib /Fe:smoke-static.exe
+          cl /nologo /W4 /WX /DTGG_HSD_STATIC /Iinclude bindings\c\tests\smoke.c target\release\tgg_hsd.lib ws2_32.lib userenv.lib bcrypt.lib ntdll.lib /Fe:smoke-static.exe
           smoke-static.exe
           copy /Y target\release\tgg_hsd.dll .
-          cl /nologo /W4 /WX /Ibindings\c\include bindings\c\tests\smoke.c target\release\tgg_hsd.dll.lib /Fe:smoke-shared.exe
+          cl /nologo /W4 /WX /Iinclude bindings\c\tests\smoke.c target\release\tgg_hsd.dll.lib /Fe:smoke-shared.exe
           smoke-shared.exe
 
   python:

@@ -8,7 +8,7 @@ C99 static and shared library bindings for [`tgg-hsd`](../../README.md), providi
 cargo build --release -p tgg-hsd-c
 ```
 
-Outputs `libtgg_hsd.a` and `libtgg_hsd.so` / `.dylib` / `.dll` under `target/release/`, paired with `include/tgg_hsd.h`.
+Outputs `libtgg_hsd.a` and `libtgg_hsd.so` / `.dylib` / `.dll` under `target/release/`, paired with root `include/tgg_hsd.h` (also bundled in the `tgg-hsd` crate tarball and exported as `tgg_hsd::C_HEADER`).
 
 ## Usage
 

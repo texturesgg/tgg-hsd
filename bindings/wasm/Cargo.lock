@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "tgg-hsd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gx-texture",
  "thiserror",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "tgg-hsd-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tgg-hsd",
  "wasm-bindgen",

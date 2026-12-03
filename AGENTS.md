@@ -14,13 +14,13 @@ with first-party C99, Python, and WebAssembly bindings.
 
 ## Layout & conventions
 
-- Root crate (`tgg-hsd`): `#![forbid(unsafe_code)]`, `#![warn(missing_docs)]`.
-  Keep default dependencies minimal (`gx-texture` + `thiserror`, with `safety`
-  and `parallel` opt-in features) so `wasm32-unknown-unknown` builds cleanly by
-  default.
-- `bindings/c` (`tgg-hsd-c`, workspace member): C99 ABI (`include/tgg_hsd.h`)
-  with opaque `TggHsdArchive` handles, caller-freed `TggHsdBuf`, and
-  `catch_unwind` at every FFI boundary.
+- Root crate (`tgg-hsd`): `#![cfg_attr(not(feature = "c-api"), forbid(unsafe_code))]`
+  with `#[forbid(unsafe_code)]` on every non-FFI module and `#![warn(missing_docs)]`.
+  Keep default dependencies minimal (`gx-texture` + `thiserror`, with `safety`,
+  `parallel`, and `c-api` opt-in features) so `wasm32-unknown-unknown` builds
+  cleanly with zero `unsafe`.
+- `bindings/c` (`tgg-hsd-c`, workspace member): thin `staticlib`/`cdylib`
+  re-exporting `tgg_hsd::export_c_api!()` paired with root `include/tgg_hsd.h`.
 - `bindings/python` (`tgg-hsd-py`, standalone mini-workspace): PyO3 `abi3-py311`
   wheel with `#![forbid(unsafe_code)]`, PEP 561 stubs, and `pytest` tests.
 - `bindings/wasm` (`tgg-hsd-wasm`, standalone mini-workspace): `wasm-bindgen`
@@ -28,7 +28,7 @@ with first-party C99, Python, and WebAssembly bindings.
   `#![forbid(unsafe_code)]` and `node --test` tests.
 - `rustfmt.toml` sets `max_width = 120`.
 - When bumping the version, update root `Cargo.toml`, `bindings/c/Cargo.toml`,
-  `bindings/c/include/tgg_hsd.h`, `bindings/python/{Cargo.toml,pyproject.toml}`,
+  `include/tgg_hsd.h`, `bindings/python/{Cargo.toml,pyproject.toml}`,
   and `bindings/wasm/{Cargo.toml,package.json}` together.
 
 ## Verification

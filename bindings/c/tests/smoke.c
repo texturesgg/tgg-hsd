@@ -71,7 +71,7 @@ static size_t build_sample_dat(uint8_t *buf, size_t cap) {
 }
 
 static void test_metadata(void) {
-    assert(strcmp(tgg_hsd_version_string(), "0.1.0") == 0);
+    assert(strcmp(tgg_hsd_version_string(), "0.1.1") == 0);
     assert(strcmp(tgg_hsd_status_string(TGG_HSD_OK), "ok") == 0);
     assert(tgg_hsd_root_count(NULL) == 0);
     assert(tgg_hsd_block_count(NULL) == 0);

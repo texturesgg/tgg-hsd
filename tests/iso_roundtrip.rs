@@ -1258,6 +1258,7 @@ fn fingerprints_match_two_file_safety_across_melee_iso() {
     );
 }
 
+#[cfg(feature = "safety")]
 #[test]
 #[ignore = "requires TGG_MELEE_ISO pointing to a clean GameCube Melee ISO"]
 fn deduplicate_buffers_preserves_melee_stages_and_costumes() {

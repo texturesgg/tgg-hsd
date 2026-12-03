@@ -39,6 +39,7 @@ cargo add tgg-hsd --features safety
 
 - `safety` (off by default): enables the deterministic `MEP-1` cosmetic-safety verifier (`check_costume`, `check_archive`, `FingerprintBundle`).
 - `parallel` (off by default): enables `rayon` multi-threaded GX texture encoding via `gx-texture/parallel`.
+- `c-api` (off by default, implies `safety`): enables the C99/C++17 FFI module (`tgg_hsd::ffi`) and `tgg_hsd::export_c_api!()` macro for Rust-bundling staticlib hosts (paired with bundled `include/tgg_hsd.h` / `tgg_hsd::C_HEADER`).
 
 ## Verification
 

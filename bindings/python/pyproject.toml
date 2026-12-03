@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "tgg-hsd"
-version = "0.1.0"
+version = "0.1.1"
 description = "HAL HSD (.dat) archive parser, mutable block graph, mesh/animation codecs, and MEP-1 cosmetic-safety verifier"
 readme = "README.md"
 license = { text = "MIT" }

@@ -5,7 +5,7 @@ default-members = ["."]
 
 [package]
 name = "tgg-hsd"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 authors = ["Saavylab LLC <jayson@saavylab.com>"]
@@ -14,7 +14,7 @@ readme = "README.md"
 keywords = ["gamecube", "wii", "hsd", "dat", "melee"]
 categories = ["encoding", "parser-implementations", "game-development"]
 description = "Pure-Rust, zero-unsafe HAL HSD (.dat) archive parser, mutable block graph, and relocator"
-include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/**"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/include/**", "/src/**"]
 
 [features]
 default = []
@@ -22,16 +22,26 @@ default = []
 safety = []
 # Enable multi-threaded GX texture encoding via rayon.
 parallel = ["gx-texture/parallel"]
+# Optional C99/C++17 FFI (`tgg_hsd_*` symbols) for C/C++ hosts and
+# Rust-bundling staticlib hosts (single source of truth for `bindings/c`).
+c-api = ["safety"]
 
 [dependencies]
 gx-texture = "0.3"
 thiserror = "2"
 
+[[example]]
+name = "gen_melee_fingerprints"
+required-features = ["safety"]
+
+[[test]]
+name = "mep1_vectors"
+required-features = ["safety"]
+
 [package.metadata.docs.rs]
 all-features = true
 
 [lints.rust]
-unsafe_code = "forbid"
 missing_docs = "warn"
 
 [lints.clippy]

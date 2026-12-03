@@ -2646,8 +2646,8 @@ impl PyDatFile {
             positions.push((v.position[0], v.position[1], v.position[2]));
             normals.push((v.normal[0], v.normal[1], v.normal[2]));
             tex_coord_mask |= v.tex_coord_mask;
-            for set in 0..8 {
-                all_tex_coords[set].push((v.tex_coords[set][0], v.tex_coords[set][1]));
+            for (dst, tc) in all_tex_coords.iter_mut().zip(v.tex_coords) {
+                dst.push((tc[0], tc[1]));
             }
             colors_0.push((v.color0[0], v.color0[1], v.color0[2], v.color0[3]));
             has_color0 |= v.has_color0;

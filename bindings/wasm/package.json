@@ -1,6 +1,6 @@
 {
   "name": "@texturesgg/hsd",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "WebAssembly HAL HSD (.dat) archive parser, mutable block graph, mesh/animation codecs, and MEP-1 cosmetic-safety verifier",
   "license": "MIT",
   "repository": {

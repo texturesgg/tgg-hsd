@@ -20,7 +20,7 @@ extern "C" {
 
 #define TGG_HSD_VERSION_MAJOR 0
 #define TGG_HSD_VERSION_MINOR 1
-#define TGG_HSD_VERSION_PATCH 0
+#define TGG_HSD_VERSION_PATCH 1
 
 #ifndef TGG_HSD_API
 #if defined(_WIN32) && !defined(TGG_HSD_STATIC)
@@ -88,7 +88,7 @@ typedef struct TggHsdRootInfo {
     bool has_original_offset;
 } TggHsdRootInfo;
 
-/* Returns the library version string (e.g. "0.1.0"). Static lifetime. */
+/* Returns the library version string (e.g. "0.1.1"). Static lifetime. */
 TGG_HSD_API const char *tgg_hsd_version_string(void);
 
 /* Returns a human-readable description for a TggHsdStatus code. Static lifetime. */
